@@ -2026,8 +2026,8 @@ impl App {
             egui::ViewportId::from_hash_of("print_window"),
             egui::ViewportBuilder::default()
                 .with_title(i18n::t("Stampa"))
-                .with_inner_size([1180.0, 820.0])
-                .with_min_inner_size([860.0, 600.0]),
+                .with_inner_size([980.0, 680.0])
+                .with_min_inner_size([880.0, 580.0]),
             |ctx, class| {
                 let is_embedded = class == egui::ViewportClass::Embedded || embedded;
                 if is_embedded {
@@ -2087,7 +2087,7 @@ impl App {
         let mut close = false;
         {
             let p = &mut self.print;
-            ui.set_min_width(760.0);
+            ui.set_min_width(860.0);
             if !cfg!(windows) {
                 ui.colored_label(Color32::from_rgb(255, 190, 80), i18n::t("La stampa è disponibile solo su Windows."));
             }
@@ -2104,11 +2104,12 @@ impl App {
 
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
+                    ui.set_max_width(250.0);
                     ui.label(egui::RichText::new(i18n::t("Cosa stampare")).strong());
                     ui.radio_value(&mut p.scope, Scope::Current, i18n::t("Immagine corrente"));
                     ui.radio_value(&mut p.scope, Scope::Folder, i18n::fill(i18n::t("Tutte le immagini della cartella ({})"), &[n_folder.to_string()]));
                     ui.radio_value(&mut p.scope, Scope::Tabs, i18n::fill(i18n::t("Immagini di tutte le schede ({})"), &[n_tabs.to_string()]));
-                    ui.add_space(6.0);
+                    ui.add_space(4.0);
 
                     ui.label(egui::RichText::new(i18n::t("Immagini per pagina")).strong());
                     ui.add_enabled_ui(p.repeat <= 1 && !p.poster, |ui| {
@@ -2132,15 +2133,36 @@ impl App {
                                 .size(12.0),
                         );
                     }
-                    ui.add_space(6.0);
-
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.label(i18n::t("Numero di copie"));
+                        if ui.small_button("▲").clicked() { p.copies = (p.copies + 1).min(99); }
+                        ui.add(egui::DragValue::new(&mut p.copies).range(1..=99));
+                        if ui.small_button("▼").clicked() { p.copies = p.copies.saturating_sub(1).max(1); }
+                    });
+                    ui.checkbox(&mut p.use_defaults, i18n::t("Usa queste impostazioni come predefinite"));
+                    ui.label(egui::RichText::new(cur_info.to_string()).color(col::text_dim()).size(12.0));
+                    if let Some((w, h)) = p.photo.mm(p.custom_cm) {
+                        ui.label(
+                            egui::RichText::new(i18n::fill(
+                                i18n::t("Ogni foto a {}×{} cm, ridotta in proporzione se il foglio è più piccolo"),
+                                &[format!("{:.0}", w / 10.0), format!("{:.0}", h / 10.0)],
+                            ))
+                                .color(col::text_dim())
+                                .size(12.0),
+                        );
+                    }
+                });
+                ui.add_space(8.0);
+                ui.vertical(|ui| {
+                    ui.set_max_width(260.0);
                     ui.label(egui::RichText::new(i18n::t("Orientamento")).strong());
                     ui.horizontal(|ui| {
                         ui.selectable_value(&mut p.orientation, print::Orientation::Auto, i18n::t("Automatico (miglior verso)"));
                         ui.selectable_value(&mut p.orientation, print::Orientation::Portrait, i18n::t("Verticale"));
                         ui.selectable_value(&mut p.orientation, print::Orientation::Landscape, i18n::t("Orizzontale"));
                     });
-                    ui.add_space(6.0);
+                    ui.add_space(4.0);
 
                     ui.label(egui::RichText::new(i18n::t("Colori di stampa")).strong());
                     ui.horizontal_wrapped(|ui| {
@@ -2153,7 +2175,7 @@ impl App {
                             .color(col::text_dim())
                             .size(12.0),
                     );
-                    ui.add_space(6.0);
+                    ui.add_space(4.0);
                     ui.add(egui::Slider::new(&mut p.margin_mm, 0.0..=30.0).text(i18n::t("Margine (mm)")));
                     {
                         ui.label(
@@ -2166,7 +2188,7 @@ impl App {
                         );
                     }
                     ui.add(egui::Slider::new(&mut p.gap_mm, 0.0..=20.0).text(i18n::t("Spazio tra le foto (mm)")));
-                    ui.add_space(6.0);
+                    ui.add_space(4.0);
                     ui.label(egui::RichText::new(i18n::t("Dimensione foto")).strong());
                     let photo_before = p.photo;
                     for f in [PhotoFmt::Page, PhotoFmt::Cm10x15, PhotoFmt::Cm13x18, PhotoFmt::Custom] {
@@ -2187,7 +2209,7 @@ impl App {
                     if p.photo != photo_before && p.photo == PhotoFmt::Page {
                         p.margin_mm = p.printer_margin_mm.min(30.0);
                     }
-                    ui.add_space(6.0);
+                    ui.add_space(4.0);
                     ui.checkbox(&mut p.poster, i18n::t("Poster su più fogli"));
                     if p.poster {
                         ui.horizontal(|ui| {
@@ -2212,26 +2234,8 @@ impl App {
                             .size(12.0),
                         );
                     }
-                    ui.horizontal(|ui| {
-                        ui.label(i18n::t("Numero di copie"));
-                        if ui.small_button("▲").clicked() { p.copies = (p.copies + 1).min(99); }
-                        ui.add(egui::DragValue::new(&mut p.copies).range(1..=99));
-                        if ui.small_button("▼").clicked() { p.copies = p.copies.saturating_sub(1).max(1); }
-                    });
-                    ui.checkbox(&mut p.use_defaults, i18n::t("Usa queste impostazioni come predefinite"));
-                    ui.label(egui::RichText::new(cur_info.to_string()).color(col::text_dim()).size(12.0));
-                    if let Some((w, h)) = p.photo.mm(p.custom_cm) {
-                        ui.label(
-                            egui::RichText::new(i18n::fill(
-                                i18n::t("Ogni foto a {}×{} cm, ridotta in proporzione se il foglio è più piccolo"),
-                                &[format!("{:.0}", w / 10.0), format!("{:.0}", h / 10.0)],
-                            ))
-                                .color(col::text_dim())
-                                .size(12.0),
-                        );
-                    }
                 });
-                ui.add_space(16.0);
+                ui.add_space(8.0);
                 ui.vertical(|ui| {
                     ui.label(egui::RichText::new(i18n::t("Anteprima")).strong());
                     ui.label(egui::RichText::new(i18n::t("Anteprima reale: prima pagina, come verrà stampata")).color(col::text_dim()).size(12.0));
@@ -2253,7 +2257,7 @@ impl App {
                         i18n::fill(i18n::t("{} immagini → {} pagine"), &[count.to_string(), pages.to_string()])
                     };
                     ui.label(egui::RichText::new(testo).color(col::text_dim()));
-                    ui.add_space(8.0);
+                    ui.add_space(4.0);
                     ui.label(egui::RichText::new(i18n::t("Regolazione foto")).strong());
                     ui.add(egui::Slider::new(&mut p.brightness, -1.0..=1.0).text(i18n::t("Chiaro / scuro")));
                     ui.add(egui::Slider::new(&mut p.contrast, -1.0..=1.0).text(i18n::t("Contrasto")));
