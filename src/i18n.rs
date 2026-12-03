@@ -176,6 +176,7 @@ pub fn t(it: &'static str) -> &'static str {
         }
         "Anteprima" => "Preview",
         "Anteprima reale: prima pagina, come verrà stampata" => "Real preview: first page as it will be printed",
+        "Trascina l'anteprima con il mouse per centrarla" => "Drag the preview with the mouse to center it",
         "Poster: {} fogli" => "Poster: {} sheets",
         "{} immagini → {} pagine" => "{} images → {} pages",
         "Regolazione foto" => "Photo adjustment",
