@@ -3,20 +3,22 @@
 Lettore immagini opensource creato da Peppe CP in collaborazione con IA.
 
 Semplice come il Visualizzatore foto di Windows 7, ma moderno e veloce. Scritto in Rust.
+Interfaccia ingrandita per essere comoda anche sui monitor ad alta risoluzione.
 
 ## Funzioni
 
 - **Interfaccia a schede** nella barra del titolo (Ctrl+O apre in una nuova scheda, Ctrl+W la chiude)
 - **Pulsanti nella barra del titolo**: precedente, successiva, ruota, stampa, stampa tutto
-- **Anteprima di stampa reale**: mostra la prima pagina come verrà stampata (foto vere, ritaglio, rotazione, margini, formato foto e area stampabile della stampante)
+- **Anteprima di stampa reale e nitida**: mostra la prima pagina come verrà stampata (foto vere, ritaglio, rotazione, margini, formato foto e area stampabile della stampante), con le foto in alta risoluzione e filtro con mipmap anche quando sono piccole
+- **PDF dalla finestra di stampa**: "Salva come PDF…" crea un PDF con le stesse pagine che andrebbero alla stampante (foto, ritaglio, rotazione, margini, formato, poster e regolazione chiaro/scuro e contrasto), a 300 dpi. Non serve una stampante.
 - **Anteprima dinamica** dei file successivi nella striscia in basso (si può nascondere da Vista)
 - **Stampa N-in-1**: 1, 2, 4, 6, 8, 9, 12, 16 immagini per pagina, orientamento, margini, spazio tra le foto
 - **Ritaglio libero** (tasto C o icona della barra): trascina angoli, lati o l'interno; Invio applica, Esc annulla. Il ritaglio entra nella stampa.
 - **Orientamento automatico**: per ogni foto sceglie il verso migliore, e il foglio si orienta da solo
 - **Colori di stampa**: colori, bianco e nero (scala di grigi) o automatico (grigio solo per le foto già in grigio), anche nell'anteprima; la scelta parte sempre dal colore predefinito del driver della stampante selezionata
-- **Impostazioni**: lingua italiana o inglese, tema chiaro/scuro e stampante da proporre all'apertura della stampa (predefinita di Windows, ultima utilizzata o una stampante specifica)
+- **Impostazioni**: lingua italiana o inglese, tema chiaro/scuro (con bordi e sfondi studiati per il contrasto in entrambi i temi) e stampante da proporre all'apertura della stampa (predefinita di Windows, ultima utilizzata o una stampante specifica)
 - **Finestra di stampa spostabile**: si trascina dalla barra del titolo e resta dove la si lascia
-- **Regolazione foto**: chiaro/scuro e contrasto nella finestra di stampa (anche nell'anteprima)
+- **Regolazione foto**: chiaro/scuro e contrasto nella finestra di stampa (in anteprima, nella stampa e nel PDF; un pulsante rimette tutto a zero)
 - **Preferenze e driver della stampante**: apre le impostazioni del driver per modifiche avanzate
 - **Formato foto**: adatta alla pagina, oppure 10×15 cm o 13×18 cm stampate in proporzione (se il foglio è più piccolo la foto si riduce senza deformarsi)
 - **Menu destro in Esplora risorse**: seleziona una o più foto → "Stampa con Visualizzatore Immagini CP" apre le foto nelle schede e la finestra di stampa

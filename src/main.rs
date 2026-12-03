@@ -5,6 +5,7 @@
 
 mod i18n;
 mod loader;
+mod pdf;
 mod print;
 mod print_queue;
 #[cfg(all(windows, feature = "wic"))]
@@ -25,6 +26,8 @@ use egui::{pos2, vec2, Align2, Color32, FontId, Pos2, Rect, Shape, Stroke, Vec2}
 const APP_NAME: &str = "Visualizzatore Immagini CP";
 const ABOUT_TEXT: &str = "Lettore immagini opensource creato da Peppe CP in collaborazione con IA";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Ingrandimento dell'interfaccia rispetto alle dimensioni native.
+const UI_ZOOM: f32 = 1.08;
 const TITLE_H: f32 = 40.0;
 const STRIP_H: f32 = 100.0;
 /// Larghezza riservata ai pulsanti a destra nella barra del titolo (strumenti + finestra).
@@ -120,6 +123,8 @@ struct Running {
     cancel: Arc<AtomicBool>,
     done: usize,
     total: usize,
+    /// percorso del PDF in creazione (None = stampa su carta)
+    pdf: Option<PathBuf>,
 }
 
 struct PrintUi {
@@ -325,7 +330,23 @@ fn setup_style(ctx: &egui::Context) {
     v.window_fill = col::panel();
     v.extreme_bg_color = if light { Color32::WHITE } else { Color32::from_rgb(30, 30, 33) };
     v.selection.bg_fill = col::accent().gamma_multiply(0.55);
+    if light {
+        // tema chiaro: bordi netti e sfondi distinti, testo sempre leggibile
+        v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, Color32::from_gray(200));
+        v.widgets.inactive.weak_bg_fill = Color32::from_gray(238);
+        v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, Color32::from_gray(186));
+        v.widgets.hovered.weak_bg_fill = Color32::from_gray(226);
+        v.widgets.active.weak_bg_fill = Color32::from_gray(212);
+        v.window_stroke = Stroke::new(1.0_f32, Color32::from_gray(194));
+    } else {
+        // tema scuro: pannelli separati da un bordo visibile
+        v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, Color32::from_gray(62));
+        v.widgets.inactive.weak_bg_fill = Color32::from_gray(58);
+        v.widgets.hovered.weak_bg_fill = Color32::from_gray(70);
+        v.window_stroke = Stroke::new(1.0_f32, Color32::from_gray(64));
+    }
     ctx.set_visuals(v);
+    ctx.set_zoom_factor(UI_ZOOM);
     ctx.style_mut(|s| {
         s.spacing.item_spacing = vec2(8.0, 6.0);
         s.spacing.button_padding = vec2(10.0, 5.0);
@@ -334,6 +355,16 @@ fn setup_style(ctx: &egui::Context) {
 
 fn uv_full() -> Rect {
     Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))
+}
+
+/// Filtro delle anteprime di stampa: lineare con mipmap, così restano nitide anche rimpicciolite.
+fn print_tex_options() -> egui::TextureOptions {
+    egui::TextureOptions {
+        magnification: egui::TextureFilter::Linear,
+        minification: egui::TextureFilter::Linear,
+        wrap_mode: egui::TextureWrapMode::ClampToEdge,
+        mipmap_mode: Some(egui::TextureFilter::Linear),
+    }
 }
 
 impl App {
@@ -590,10 +621,11 @@ impl App {
             match d.image {
                 Ok(ci) => {
                     if d.kind != loader::Kind::Thumb {
-                        if self.small_src.len() > 64 {
+                        if self.small_src.len() > 16 {
                             self.small_src.clear();
                         }
-                        self.small_src.insert(d.path.clone(), shrink(&ci, 320));
+                        // copia grande abbastanza per un'anteprima di stampa nitida
+                        self.small_src.insert(d.path.clone(), shrink(&ci, 768));
                     }
                     let name = format!("{}#{:?}", d.path.display(), d.kind);
                     let tex = ctx.load_texture(name, ci, egui::TextureOptions::LINEAR);
@@ -746,7 +778,7 @@ impl App {
                     egui::Color32::from_rgba_premultiplied(r, g, b, a)
                 };
             }
-            let tex = ctx.load_texture(format!("print-{}", path.display()), img, egui::TextureOptions::LINEAR);
+            let tex = ctx.load_texture(format!("print-{}", path.display()), img, print_tex_options());
             self.print_tex.insert(path, tex);
         }
     }
@@ -1806,7 +1838,13 @@ impl App {
                         run.total = total;
                     }
                     print::Msg::Done => {
-                        self.print.message = i18n::t("Stampa completata.").to_string();
+                        self.print.message = match &run.pdf {
+                            Some(path) => {
+                                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+                                i18n::fill(i18n::t("PDF salvato: {}"), &[name.to_string()])
+                            }
+                            None => i18n::t("Stampa completata.").to_string(),
+                        };
                         finished = true;
                     }
                     print::Msg::Cancelled => {
@@ -1852,20 +1890,12 @@ impl App {
         items
     }
 
-    fn start_print(&mut self, ctx: &egui::Context) {
+    /// Lavoro di stampa con le scelte correnti (None se non c'è niente da stampare).
+    fn make_job(&self) -> Option<(print::Job, usize)> {
         let items = self.print_items();
-        let printer = match self.print.printers.get(self.print.selected) {
-            Some(p) => p.clone(),
-            None => {
-                self.print.message = i18n::t("Nessuna stampante disponibile.").to_string();
-                return;
-            }
-        };
         if items.is_empty() {
-            self.print.message = i18n::t("Nessuna immagine da stampare.").to_string();
-            return;
+            return None;
         }
-        save_last_printer(&printer);
         let copies = self.print.copies.max(1);
         let repeat = self.print.repeat.max(1);
         let poster = self.print.poster.then_some((self.print.poster_cols.max(1), self.print.poster_rows.max(1)));
@@ -1877,7 +1907,7 @@ impl App {
             }
         };
         let job = print::Job {
-            printer,
+            printer: self.print.printers.get(self.print.selected).cloned().unwrap_or_default(),
             items,
             per_page: self.print.per_page,
             repeat,
@@ -1889,14 +1919,67 @@ impl App {
             tone: (self.print.brightness, self.print.contrast),
             copies,
             color_mode: self.print.color_mode,
+            page_mm: self.print.page_mm,
         };
+        Some((job, total))
+    }
+
+    fn start_print(&mut self, ctx: &egui::Context) {
+        let printer = match self.print.printers.get(self.print.selected) {
+            Some(p) => p.clone(),
+            None => {
+                self.print.message = i18n::t("Nessuna stampante disponibile.").to_string();
+                return;
+            }
+        };
+        if self.print_items().is_empty() {
+            self.print.message = i18n::t("Nessuna immagine da stampare.").to_string();
+            return;
+        }
+        save_last_printer(&printer);
+        let Some((mut job, total)) = self.make_job() else { return };
+        job.printer = printer;
         let (tx, rx) = channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let cancel2 = Arc::clone(&cancel);
         let ctx2 = ctx.clone();
         std::thread::spawn(move || print::run(job, cancel2, tx, move || ctx2.request_repaint()));
         self.print.message.clear();
-        self.print.running = Some(Running { rx, cancel, done: 0, total });
+        self.print.running = Some(Running { rx, cancel, done: 0, total, pdf: None });
+    }
+
+    /// Crea un PDF con le stesse pagine della stampa (non serve una stampante).
+    fn export_pdf(&mut self, ctx: &egui::Context) {
+        if self.print_items().is_empty() {
+            self.print.message = i18n::t("Nessuna immagine da stampare.").to_string();
+            return;
+        }
+        let Some((job, total)) = self.make_job() else { return };
+        let stem = self
+            .current_path()
+            .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
+            .unwrap_or_else(|| i18n::t("stampa").to_string());
+        let mut dialog = rfd::FileDialog::new()
+            .set_title(i18n::t("Salva come PDF"))
+            .add_filter("PDF", &["pdf"])
+            .set_file_name(format!("{}.pdf", stem));
+        if let Some(dir) = self.current_path().and_then(|p| p.parent().map(|d| d.to_path_buf())) {
+            dialog = dialog.set_directory(dir);
+        }
+        let Some(dest) = dialog.save_file() else { return };
+        let dest = if dest.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
+            dest
+        } else {
+            dest.with_extension("pdf")
+        };
+        let (tx, rx) = channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel2 = Arc::clone(&cancel);
+        let ctx2 = ctx.clone();
+        let file = dest.clone();
+        std::thread::spawn(move || print::run_pdf(job, file, cancel2, tx, move || ctx2.request_repaint()));
+        self.print.message.clear();
+        self.print.running = Some(Running { rx, cancel, done: 0, total, pdf: Some(dest) });
     }
 
     fn print_window(&mut self, ctx: &egui::Context) {
@@ -1930,6 +2013,7 @@ impl App {
         self.refresh_print_tex(ctx);
         let preview_items = self.preview_items();
         let mut start = false;
+        let mut save_pdf = false;
         let mut cancel = false;
         let mut close = false;
         {
@@ -2100,6 +2184,10 @@ impl App {
                             ui.label(egui::RichText::new(i18n::t("Regolazione foto")).strong());
                             ui.add(egui::Slider::new(&mut p.brightness, -1.0..=1.0).text(i18n::t("Chiaro / scuro")));
                             ui.add(egui::Slider::new(&mut p.contrast, -1.0..=1.0).text(i18n::t("Contrasto")));
+                            if ui.button(i18n::t("Reimposta")).clicked() {
+                                p.brightness = 0.0;
+                                p.contrast = 0.0;
+                            }
                         });
                     });
                     ui.separator();
@@ -2113,11 +2201,21 @@ impl App {
                     });
                     if let Some(run) = &p.running {
                         let frac = if run.total > 0 { run.done as f32 / run.total as f32 } else { 0.0 };
+                        let label = if run.pdf.is_some() {
+                            i18n::t("Esportazione PDF… {} di {}")
+                        } else {
+                            i18n::t("Stampa in corso… {} di {}")
+                        };
                         ui.add(egui::ProgressBar::new(frac).text(i18n::fill(
-                            i18n::t("Stampa in corso… {} di {}"),
+                            label,
                             &[run.done.to_string(), run.total.to_string()],
                         )));
-                        if ui.button(i18n::t("Annulla stampa")).clicked() {
+                        let cancel_label = if run.pdf.is_some() {
+                            i18n::t("Annulla esportazione")
+                        } else {
+                            i18n::t("Annulla stampa")
+                        };
+                        if ui.button(cancel_label).clicked() {
                             cancel = true;
                         }
                     } else {
@@ -2128,6 +2226,9 @@ impl App {
                             let can = cfg!(windows) && !p.printers.is_empty() && count > 0;
                             if ui.add_enabled(can, egui::Button::new(i18n::t("Stampa"))).clicked() {
                                 start = true;
+                            }
+                            if ui.add_enabled(count > 0, egui::Button::new(i18n::t("Salva come PDF…"))).clicked() {
+                                save_pdf = true;
                             }
                             if ui.button(i18n::t("Chiudi")).clicked() {
                                 close = true;
@@ -2148,6 +2249,9 @@ impl App {
         }
         if start {
             self.start_print(ctx);
+        }
+        if save_pdf {
+            self.export_pdf(ctx);
         }
         self.print.open = open && !close;
     }
@@ -2273,13 +2377,40 @@ fn shrink(ci: &egui::ColorImage, max: usize) -> egui::ColorImage {
     if w == 0 || h == 0 {
         return ci.clone();
     }
-    let step = (w.max(h) + max - 1) / max.max(1);
-    let step = step.max(1);
-    let (nw, nh) = ((w + step - 1) / step, (h + step - 1) / step);
+    let max = max.max(1);
+    if w <= max && h <= max {
+        return ci.clone();
+    }
+    // media dei pixel dell'area: niente scalini, l'anteprima resta nitida
+    let s = max as f32 / w.max(h) as f32;
+    let nw = ((w as f32 * s).round() as usize).max(1);
+    let nh = ((h as f32 * s).round() as usize).max(1);
+    let (xr, yr) = (w as f32 / nw as f32, h as f32 / nh as f32);
     let mut px = Vec::with_capacity(nw * nh);
-            for y in 0..nh {
+    for y in 0..nh {
+        let y0 = (y as f32 * yr) as usize;
+        let y1 = (((y + 1) as f32 * yr).ceil() as usize).clamp(y0 + 1, h);
         for x in 0..nw {
-            px.push(ci.pixels[(y * step).min(h - 1) * w + (x * step).min(w - 1)]);
+            let x0 = (x as f32 * xr) as usize;
+            let x1 = (((x + 1) as f32 * xr).ceil() as usize).clamp(x0 + 1, w);
+            let (mut r, mut g, mut b, mut a, mut n) = (0u32, 0u32, 0u32, 0u32, 0u32);
+            for yy in y0..y1 {
+                for xx in x0..x1 {
+                    let p = ci.pixels[yy * w + xx];
+                    r += p.r() as u32;
+                    g += p.g() as u32;
+                    b += p.b() as u32;
+                    a += p.a() as u32;
+                    n += 1;
+                }
+            }
+            let n = n.max(1);
+            px.push(egui::Color32::from_rgba_premultiplied(
+                (r / n) as u8,
+                (g / n) as u8,
+                (b / n) as u8,
+                (a / n) as u8,
+            ));
         }
     }
     let mut img = egui::ColorImage::new([nw, nh], egui::Color32::TRANSPARENT);

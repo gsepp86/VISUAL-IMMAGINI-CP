@@ -1,6 +1,6 @@
 //! Stampa: composizione delle pagine N-in-1 e invio alla stampante (solo Windows).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
@@ -48,6 +48,8 @@ pub struct Job {
     pub copies: u32,
     /// colori, bianco e nero (scala di grigi) o automatico
     pub color_mode: ColorMode,
+    /// formato del foglio in mm (larghezza, altezza): usato per creare il PDF
+    pub page_mm: (f32, f32),
 }
 
 pub enum Msg {
@@ -138,6 +140,130 @@ pub fn run(job: Job, cancel: Arc<AtomicBool>, tx: Sender<Msg>, notify: impl Fn()
 #[cfg(not(windows))]
 fn run_inner(_job: &Job, _cancel: &AtomicBool, _tx: &Sender<Msg>, _notify: &dyn Fn()) -> Result<bool, String> {
     Err(crate::i18n::t("La stampa è disponibile solo su Windows.").to_string())
+}
+
+/// Crea un PDF con le stesse pagine che andrebbero alla stampante (funziona su tutti i sistemi).
+/// Bloccante: va chiamata in un thread. `notify` serve a svegliare l'interfaccia.
+pub fn run_pdf(job: Job, dest: PathBuf, cancel: Arc<AtomicBool>, tx: Sender<Msg>, notify: impl Fn()) {
+    let msg = match run_pdf_inner(&job, &dest, &cancel, &tx, &notify) {
+        Ok(true) => Msg::Done,
+        Ok(false) => Msg::Cancelled,
+        Err(e) => Msg::Error(e),
+    };
+    let _ = tx.send(msg);
+    notify();
+}
+
+/// Risoluzione delle pagine del PDF: la stessa usata per comporre la stampa.
+const PDF_DPI: f32 = 300.0;
+
+fn run_pdf_inner(
+    job: &Job,
+    dest: &Path,
+    cancel: &AtomicBool,
+    tx: &Sender<Msg>,
+    notify: &dyn Fn(),
+) -> Result<bool, String> {
+    if job.items.is_empty() {
+        return Err(crate::i18n::t("Nessuna immagine da stampare.").to_string());
+    }
+    let px_per_mm = PDF_DPI / 25.4;
+    let cw = ((job.page_mm.0 * px_per_mm).round() as i32).max(1);
+    let ch = ((job.page_mm.1 * px_per_mm).round() as i32).max(1);
+    let margin = (job.margin_mm * px_per_mm).round() as i32;
+    let gap = (job.gap_mm * px_per_mm).round() as i32;
+    let photo_px = job.photo_mm.map(|(w, h)| (w * px_per_mm, h * px_per_mm));
+    let fail = |e: std::io::Error| crate::i18n::fill(crate::i18n::t("Impossibile creare il PDF: {}"), &[e.to_string()]);
+
+    let mut pdf = crate::pdf::PdfBuilder::create(dest, job.page_mm).map_err(fail)?;
+    if let Some((cols, rows)) = job.poster {
+        if !run_pdf_poster(job, cols, rows, (cw, ch), &mut pdf, cancel, tx, notify)? {
+            drop(pdf);
+            let _ = std::fs::remove_file(dest);
+            return Ok(false);
+        }
+    } else {
+        let repeat = job.repeat.max(1) as usize;
+        let per_page = util::cells_per_page(job.per_page, repeat);
+        let pages = util::sheet_pages(&job.items, job.per_page, repeat);
+        let copies = job.copies.max(1);
+        let total = pages.len() * copies as usize;
+        let mut done = 0usize;
+        for _ in 0..copies {
+            for chunk in &pages {
+                if cancel.load(Ordering::Relaxed) {
+                    drop(pdf);
+                    let _ = std::fs::remove_file(dest);
+                    return Ok(false);
+                }
+                let sheet = compose_sheet(
+                    chunk,
+                    cw,
+                    ch,
+                    per_page,
+                    job.orientation,
+                    margin,
+                    gap,
+                    photo_px,
+                    job.tone,
+                    job.color_mode,
+                )?;
+                pdf.add_page(&sheet).map_err(fail)?;
+                done += 1;
+                let _ = tx.send(Msg::Progress { done, total });
+                notify();
+            }
+        }
+    }
+    pdf.finish().map_err(fail)?;
+    Ok(true)
+}
+
+/// Pagine del PDF per il poster: la stessa foto distribuita su `cols` x `rows` fogli.
+#[allow(clippy::too_many_arguments)]
+fn run_pdf_poster(
+    job: &Job,
+    cols: u32,
+    rows: u32,
+    (cw, ch): (i32, i32),
+    pdf: &mut crate::pdf::PdfBuilder,
+    cancel: &AtomicBool,
+    tx: &Sender<Msg>,
+    notify: &dyn Fn(),
+) -> Result<bool, String> {
+    let Some((path, rot, crop)) = job.items.first().cloned() else {
+        return Err(crate::i18n::t("Nessuna immagine da stampare.").to_string());
+    };
+    let (cols, rows) = (cols.max(1) as i32, rows.max(1) as i32);
+    let (wt, ht) = (cw * cols, ch * rows);
+    let img = load_for_print(&path, rot, crop, wt.max(ht) as u32)?;
+    let (turn, place) = util::place_photo(util::RectI { x: 0, y: 0, w: wt, h: ht }, img.width(), img.height(), None);
+    let img = if turn { img.rotate90() } else { img };
+    let mut img = img.resize_exact(place.w as u32, place.h as u32, FilterType::Lanczos3).to_rgb8();
+    if want_gray(job.color_mode, &img) {
+        make_gray(&mut img);
+    }
+    let lut = util::tone_lut(job.tone.0, job.tone.1);
+    let copies = job.copies.max(1);
+    let total = (cols * rows) as usize * copies as usize;
+    let mut done = 0usize;
+    for _ in 0..copies {
+        for row in 0..rows {
+            for col in 0..cols {
+                if cancel.load(Ordering::Relaxed) {
+                    return Ok(false);
+                }
+                let sheet = poster_tile(&img, place, col * cw, row * ch, cw, ch, &lut);
+                pdf.add_page(&sheet).map_err(|e| {
+                    crate::i18n::fill(crate::i18n::t("Impossibile creare il PDF: {}"), &[e.to_string()])
+                })?;
+                done += 1;
+                let _ = tx.send(Msg::Progress { done, total });
+                notify();
+            }
+        }
+    }
+    Ok(true)
 }
 
 #[cfg(windows)]
@@ -275,7 +401,7 @@ fn run_poster(
 }
 
 /// Parte del poster che cade in un foglio. `place` è la foto nel poster, (tx, ty) l'angolo del foglio.
-#[cfg(windows)]
+#[cfg_attr(not(windows), allow(dead_code))]
 fn poster_tile(img: &RgbImage, place: util::RectI, tx: i32, ty: i32, cw: i32, ch: i32, lut: &[u8; 256]) -> RgbImage {
     let mut out = RgbImage::from_pixel(cw as u32, ch as u32, Rgb([255, 255, 255]));
     let x0 = place.x.max(tx);
@@ -296,7 +422,7 @@ fn poster_tile(img: &RgbImage, place: util::RectI, tx: i32, ty: i32, cw: i32, ch
 /// Compone una pagina intera (RGB) di dimensioni esatte `cw` x `ch`.
 /// Le celle senza immagine (ultima pagina o file illeggibili) restano bianche.
 #[cfg_attr(not(windows), allow(dead_code))]
-fn compose_sheet(
+pub fn compose_sheet(
     chunk: &[Item],
     cw: i32,
     ch: i32,
