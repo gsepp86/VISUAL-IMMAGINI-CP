@@ -50,6 +50,8 @@ pub struct Job {
     pub color_mode: ColorMode,
     /// formato del foglio in mm (larghezza, altezza): usato per creare il PDF
     pub page_mm: (f32, f32),
+    /// posizionamento manuale dell'immagine: Some((offset_x_mm, offset_y_mm, zoom)) per una sola foto per pagina; None = automatico
+    pub image_place: Option<(f32, f32, f32)>,
 }
 
 pub enum Msg {
@@ -207,6 +209,7 @@ fn run_pdf_inner(
                     photo_px,
                     job.tone,
                     job.color_mode,
+                    job.image_place,
                 )?;
                 pdf.add_page(&sheet).map_err(fail)?;
                 done += 1;
@@ -317,7 +320,7 @@ fn run_inner(job: &Job, cancel: &AtomicBool, tx: &Sender<Msg>, notify: &dyn Fn()
             dc.abort_doc();
             return Ok(false);
         }
-        let sheet = match compose_sheet(chunk, cw, ch, per_page, job.orientation, margin, gap, photo_px, job.tone, job.color_mode) {
+        let sheet = match compose_sheet(chunk, cw, ch, per_page, job.orientation, margin, gap, photo_px, job.tone, job.color_mode, job.image_place) {
             Ok(s) => s,
             Err(e) => {
                 dc.abort_doc();
@@ -433,6 +436,7 @@ pub fn compose_sheet(
     photo_px: Option<(f32, f32)>,
     tone: (f32, f32),
     color_mode: ColorMode,
+    image_place: Option<(f32, f32, f32)>,
 ) -> Result<RgbImage, String> {
     // lato massimo utile: non serve decodificare più della pagina intera
     let max_side = cw.max(ch).max(1) as u32;
@@ -465,10 +469,22 @@ pub fn compose_sheet(
     let cells = util::page_cells(cw, ch, per_page, landscape, margin, gap);
     let lut = util::tone_lut(tone.0, tone.1);
     let mut sheet = RgbaImage::from_pixel(cw as u32, ch as u32, image::Rgba([255, 255, 255, 255]));
-    for (img, cell) in decoded.into_iter().zip(cells.iter()) {
+    for (i, (img, cell)) in decoded.into_iter().zip(cells.iter()).enumerate() {
         if let Ok(img) = img {
-            // ogni foto sceglie il verso che la fa stare più grande nella cella
-            let (turn, r) = util::place_photo(*cell, img.width(), img.height(), photo_px);
+            let manual = image_place.filter(|_| i == 0 && chunk.len() == 1);
+            let (turn, r) = if let Some((ox, oy, zoom)) = manual {
+                let px_per_mm = 300.0 / 25.4;
+                let w = ((img.width() as f32) * zoom).round().max(1.0) as i32;
+                let h = ((img.height() as f32) * zoom).round().max(1.0) as i32;
+                let x = (margin as f32 + ox * px_per_mm).round() as i32;
+                let y = (margin as f32 + oy * px_per_mm).round() as i32;
+                let x = x.clamp(0, (cw - w).max(0));
+                let y = y.clamp(0, (ch - h).max(0));
+                (false, util::RectI { x, y, w, h })
+            } else {
+                // ogni foto sceglie il verso che la fa stare più grande nella cella
+                util::place_photo(*cell, img.width(), img.height(), photo_px)
+            };
             let img = if turn { img.rotate90() } else { img };
             let gray = want_gray(color_mode, &img.thumbnail(128, 128).to_rgb8());
             let mut small = img.resize_exact(r.w as u32, r.h as u32, FilterType::Lanczos3).to_rgba8();

@@ -164,8 +164,10 @@ struct PrintUi {
     poster: bool,
     poster_cols: u32,
     poster_rows: u32,
-    /// spostamento dell'anteprima con il mouse
-    preview_offset: Vec2,
+    /// posizionamento manuale dell'immagine nel foglio (offset in mm dal margine, zoom)
+    manual_place: bool,
+    img_offset_mm: (f32, f32),
+    img_zoom: f32,
     /// ultime impostazioni predefinite viste (per scrivere su file solo le modifiche)
     saved_prefs: String,
 }
@@ -206,7 +208,9 @@ impl PrintUi {
             poster: false,
             poster_cols: 2,
             poster_rows: 2,
-            preview_offset: Vec2::ZERO,
+            manual_place: false,
+            img_offset_mm: (0.0, 0.0),
+            img_zoom: 1.0,
         }
     }
 }
@@ -1929,6 +1933,11 @@ impl App {
             copies,
             color_mode: self.print.color_mode,
             page_mm: self.print.page_mm,
+            image_place: if self.print.manual_place && !self.print.poster && self.print.per_page == 1 && self.print.repeat <= 1 {
+                Some((self.print.img_offset_mm.0, self.print.img_offset_mm.1, self.print.img_zoom))
+            } else {
+                None
+            },
         };
         Some((job, total))
     }
@@ -2026,8 +2035,8 @@ impl App {
             egui::ViewportId::from_hash_of("print_window"),
             egui::ViewportBuilder::default()
                 .with_title(i18n::t("Stampa"))
-                .with_inner_size([980.0, 680.0])
-                .with_min_inner_size([880.0, 580.0]),
+                .with_inner_size([1280.0, 560.0])
+                .with_min_inner_size([1080.0, 460.0]),
             |ctx, class| {
                 let is_embedded = class == egui::ViewportClass::Embedded || embedded;
                 if is_embedded {
@@ -2087,7 +2096,7 @@ impl App {
         let mut close = false;
         {
             let p = &mut self.print;
-            ui.set_min_width(860.0);
+            ui.set_min_width(1060.0);
             if !cfg!(windows) {
                 ui.colored_label(Color32::from_rgb(255, 190, 80), i18n::t("La stampa è disponibile solo su Windows."));
             }
@@ -2240,12 +2249,69 @@ impl App {
                     ui.label(egui::RichText::new(i18n::t("Anteprima")).strong());
                     ui.label(egui::RichText::new(i18n::t("Anteprima reale: prima pagina, come verrà stampata")).color(col::text_dim()).size(12.0));
                     let cells = util::cells_per_page(p.per_page, p.repeat as usize);
+                    let manual = p.manual_place && p.per_page == 1 && p.repeat <= 1;
                     if p.poster {
-                        draw_poster_preview(ui, preview_items, p.page_mm, p.poster_cols, p.poster_rows, p.orientation, &mut p.preview_offset);
+                        draw_poster_preview(ui, preview_items, p.page_mm, p.poster_cols, p.poster_rows, p.orientation);
                     } else {
-                        draw_page_preview(ui, preview_items, p.page_mm, cells, p.orientation, p.inner_margin_mm(), p.gap_mm, p.photo.mm(p.custom_cm), &mut p.preview_offset);
+                        draw_page_preview(ui, preview_items, p.page_mm, cells, p.orientation, p.inner_margin_mm(), p.gap_mm, p.photo.mm(p.custom_cm), manual, &mut p.img_offset_mm, &mut p.img_zoom);
                     }
-                    ui.label(egui::RichText::new(i18n::t("Trascina l'anteprima con il mouse per centrarla")).color(col::text_dim()).size(11.0));
+                    ui.label(egui::RichText::new(i18n::t("Foglio fisso: trascina l'immagine per spostarla, rotella per zoomare")).color(col::text_dim()).size(11.0));
+                    // posizionamento manuale (solo 1 foto per pagina)
+                    let manual_available = !p.poster && p.per_page == 1 && p.repeat <= 1;
+                    ui.add_enabled_ui(manual_available, |ui| {
+                        ui.checkbox(&mut p.manual_place, i18n::t("Posizionamento manuale (centra/adatta ai margini)"));
+                    });
+                    if p.manual_place && manual_available {
+                        ui.horizontal(|ui| {
+                            ui.label(i18n::t("Zoom"));
+                            if ui.small_button("-").clicked() { p.img_zoom = (p.img_zoom - 0.1).max(0.1); }
+                            ui.add(egui::DragValue::new(&mut p.img_zoom).range(0.1..=8.0).speed(0.05).suffix("×"));
+                            if ui.small_button("+").clicked() { p.img_zoom = (p.img_zoom + 0.1).min(8.0); }
+                            if ui.button(i18n::t("Centra")).clicked() {
+                                p.img_offset_mm = (0.0, 0.0);
+                            }
+                            if ui.button(i18n::t("Adatta ai margini")).clicked() {
+                                // zoom per far stare l'immagine nell'area stampabile
+                                let items = preview_items;
+                                if let Some(it) = items.first() {
+                                    let (fw, fh) = it.cropped();
+                                    let img_w_mm = fw as f32 / 300.0 * 25.4;
+                                    let img_h_mm = fh as f32 / 300.0 * 25.4;
+                                    let printable_w = p.page_mm.0 - 2.0 * p.inner_margin_mm();
+                                    let printable_h = p.page_mm.1 - 2.0 * p.inner_margin_mm();
+                                    if img_w_mm > 0.0 && img_h_mm > 0.0 {
+                                        p.img_zoom = (printable_w / img_w_mm).min(printable_h / img_h_mm).max(0.1);
+                                    }
+                                    p.img_offset_mm = (0.0, 0.0);
+                                }
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label(i18n::t("Offset X (mm)"));
+                            if ui.small_button("▲").clicked() { p.img_offset_mm.0 += 1.0; }
+                            ui.add(egui::DragValue::new(&mut p.img_offset_mm.0).speed(0.5).suffix(" mm"));
+                            if ui.small_button("▼").clicked() { p.img_offset_mm.0 -= 1.0; }
+                            ui.label(i18n::t("Offset Y (mm)"));
+                            if ui.small_button("▲").clicked() { p.img_offset_mm.1 += 1.0; }
+                            ui.add(egui::DragValue::new(&mut p.img_offset_mm.1).speed(0.5).suffix(" mm"));
+                            if ui.small_button("▼").clicked() { p.img_offset_mm.1 -= 1.0; }
+                        });
+                    }
+                    // dimensioni immagine in tempo reale
+                    if let Some(it) = preview_items.first() {
+                        let (fw, fh) = it.cropped();
+                        let img_w_mm = fw as f32 / 300.0 * 25.4;
+                        let img_h_mm = fh as f32 / 300.0 * 25.4;
+                        let (disp_w, disp_h) = if p.manual_place && manual_available {
+                            (img_w_mm * p.img_zoom, img_h_mm * p.img_zoom)
+                        } else {
+                            (img_w_mm, img_h_mm)
+                        };
+                        ui.label(egui::RichText::new(i18n::fill(
+                            i18n::t("Immagine: {} × {} mm ({} × {} px)"),
+                            &[format!("{:.1}", disp_w), format!("{:.1}", disp_h), fw.to_string(), fh.to_string()],
+                        )).color(col::text_dim()).size(12.0));
+                    }
                     let pages = if p.poster {
                         (p.poster_cols * p.poster_rows) as usize
                     } else {
@@ -2804,7 +2870,9 @@ fn draw_page_preview(
     margin_mm: f32,
     gap_mm: f32,
     photo: Option<(f32, f32)>,
-    offset: &mut Vec2,
+    manual: bool,
+    offset_mm: &mut (f32, f32),
+    zoom: &mut f32,
 ) {
     // il verso scelto ribalta la pagina della stampante, come farà il driver
     let (pw_mm, ph_mm) = match orientation {
@@ -2812,18 +2880,64 @@ fn draw_page_preview(
         print::Orientation::Landscape if page_mm.0 < page_mm.1 => (page_mm.1, page_mm.0),
         _ => page_mm,
     };
-    // la pagina entra in 360 x 520 punti (più spazio orizzontale)
-    let s = (360.0 / pw_mm).min(520.0 / ph_mm);
+    // anteprima più compatta
+    let s = (280.0 / pw_mm).min(400.0 / ph_mm);
     let (rect, resp) = ui.allocate_exact_size(vec2(pw_mm * s, ph_mm * s), egui::Sense::click_and_drag());
-    if resp.dragged() {
-        *offset += resp.drag_delta();
+    // foglio fisso: il drag muove l'immagine (solo in modalità manuale)
+    if manual && resp.dragged() {
+        let d = resp.drag_delta();
+        offset_mm.0 += d.x / s;
+        offset_mm.1 += d.y / s;
     }
-    let rect = rect.translate(*offset);
+    // zoom con la rotella del mouse sull'anteprima (modalità manuale)
+    if manual {
+        let scroll = ui.input(|i| i.raw_scroll_delta.y);
+        if scroll != 0.0 && resp.hovered() {
+            *zoom = (*zoom * (1.0 + scroll * 0.0015)).clamp(0.1, 8.0);
+        }
+    }
     let painter = ui.painter_at(rect.expand(6.0));
     // ombra del foglio, poi foglio bianco con bordo ben visibile
     painter.rect_filled(rect.translate(vec2(3.0, 3.0)), 2.0, Color32::from_black_alpha(90));
     painter.rect_filled(rect, 2.0, Color32::WHITE);
     painter.rect_stroke(rect, 2.0, Stroke::new(1.5_f32, Color32::from_gray(90)), egui::StrokeKind::Outside);
+
+    if manual && items.len() == 1 {
+        if let Some(it) = items.first() {
+            let (fw, fh) = it.cropped();
+            // dimensione immagine in mm a 300 dpi
+            let img_w_mm = fw as f32 / 300.0 * 25.4;
+            let img_h_mm = fh as f32 / 300.0 * 25.4;
+            let zw = img_w_mm * *zoom;
+            let zh = img_h_mm * *zoom;
+            let printable_w = pw_mm - 2.0 * margin_mm;
+            let printable_h = ph_mm - 2.0 * margin_mm;
+            // posizione in mm (margine + offset), poi punti
+            let x_mm = margin_mm + offset_mm.0;
+            let y_mm = margin_mm + offset_mm.1;
+            let shown = Rect::from_min_size(
+                rect.min + vec2(x_mm * s, y_mm * s),
+                vec2(zw * s, zh * s),
+            );
+            let clip = painter.with_clip_rect(rect);
+            match it.tex {
+                Some(tex) => {
+                    let full_size = vec2(shown.width(), shown.height());
+                    let origin = shown.min;
+                    let full_rect = Rect::from_min_size(origin, full_size);
+                    paint_image(&clip, tex, full_rect.center(), full_size, it.rot as u8 % 4);
+                }
+                None => {
+                    clip.rect_filled(shown, 0.0, Color32::from_rgb(150, 178, 215));
+                }
+            }
+            // bordo dell'immagine
+            clip.rect_stroke(shown, 0.0, Stroke::new(1.0_f32, Color32::from_rgb(56, 160, 255)), egui::StrokeKind::Outside);
+            // dimensioni reali in mm
+            let _ = (printable_w, printable_h);
+        }
+        return;
+    }
 
     // geometria in decimi di millimetro, come nella stampa
     let (cw, ch) = ((pw_mm * 10.0).round() as i32, (ph_mm * 10.0).round() as i32);
@@ -2843,7 +2957,6 @@ fn draw_page_preview(
         );
         match it.tex {
             Some(tex) => {
-                // la foto intera sta dietro, e si vede solo la parte ritagliata
                 let (rot, c) = it.frame(turn);
                 let full_size = vec2(shown.width() / (c[2] - c[0]), shown.height() / (c[3] - c[1]));
                 let origin = shown.min - vec2(c[0] * full_size.x, c[1] * full_size.y);
@@ -2859,18 +2972,15 @@ fn draw_page_preview(
 }
 
 /// Anteprima del poster: il primo foglio, con la parte della foto che vi cade.
-fn draw_poster_preview(ui: &mut egui::Ui, items: &[PreviewItem], page_mm: (f32, f32), cols: u32, rows: u32, orientation: print::Orientation, offset: &mut Vec2) {
+fn draw_poster_preview(ui: &mut egui::Ui, items: &[PreviewItem], page_mm: (f32, f32), cols: u32, rows: u32, orientation: print::Orientation) {
     let (pw_mm, ph_mm) = match orientation {
         print::Orientation::Portrait if page_mm.0 > page_mm.1 => (page_mm.1, page_mm.0),
         print::Orientation::Landscape if page_mm.0 < page_mm.1 => (page_mm.1, page_mm.0),
         _ => page_mm,
     };
-    let s = (360.0 / pw_mm).min(520.0 / ph_mm);
-    let (rect, resp) = ui.allocate_exact_size(vec2(pw_mm * s, ph_mm * s), egui::Sense::click_and_drag());
-    if resp.dragged() {
-        *offset += resp.drag_delta();
-    }
-    let rect = rect.translate(*offset);
+    let s = (280.0 / pw_mm).min(400.0 / ph_mm);
+    let (rect, _resp) = ui.allocate_exact_size(vec2(pw_mm * s, ph_mm * s), egui::Sense::hover());
+    let rect = rect;
     let painter = ui.painter_at(rect.expand(6.0));
     painter.rect_filled(rect.translate(vec2(3.0, 3.0)), 2.0, Color32::from_black_alpha(90));
     painter.rect_filled(rect, 2.0, Color32::WHITE);
