@@ -2162,13 +2162,19 @@ fn print_contents_ui(
     ui.separator();
 
     ui.horizontal_top(|ui| {
+        // le colonne prendono lo spazio che resta accanto all'anteprima: il foglio finisce
+        // vicino al bordo destro come dal lato opposto, senza spazio vuoto laterale
+        let cols_total = (ui.available_width() - PREVIEW_MAX_W - PRINT_GAPS_W).max(PRINT_COLS_MIN_W);
+        let col1_w = (cols_total * 0.40).round();
+        let col2_w = cols_total - col1_w;
+
         // ---------------- impostazioni e azioni (sinistra) ----------------
         ui.vertical(|ui| {
-            ui.set_max_width(PRINT_COLS_W);
+            ui.set_max_width(cols_total);
             ui.horizontal_top(|ui| {
                 // colonna 1: cosa stampare, quante copie, orientamento
                 ui.vertical(|ui| {
-                    ui.set_max_width(PRINT_COL1_W);
+                    ui.set_max_width(col1_w);
                     ui.spacing_mut().item_spacing.y = 3.0;
 
                     ui.label(egui::RichText::new(i18n::t("Cosa stampare")).strong());
@@ -2217,7 +2223,7 @@ fn print_contents_ui(
 
                 // colonna 2: colori, margini, formato foto, regolazioni
                 ui.vertical(|ui| {
-                    ui.set_max_width(PRINT_COL2_W);
+                    ui.set_max_width(col2_w);
                     ui.spacing_mut().item_spacing.y = 3.0;
 
                     ui.label(egui::RichText::new(i18n::t("Colori di stampa")).strong());
@@ -2636,10 +2642,10 @@ const PRINT_W: f32 = 918.0;
 const PRINT_H: f32 = 478.0;
 const PRINT_MIN_W: f32 = 912.0;
 const PRINT_MIN_H: f32 = 476.0;
-/// larghezza delle due colonne delle impostazioni (colonna 1 + colonna 2)
-const PRINT_COL1_W: f32 = 226.0;
-const PRINT_COL2_W: f32 = 310.0;
-const PRINT_COLS_W: f32 = PRINT_COL1_W + 12.0 + PRINT_COL2_W;
+/// larghezza minima complessiva delle due colonne delle impostazioni
+const PRINT_COLS_MIN_W: f32 = 520.0;
+/// spazio riservato fra le due colonne, l'anteprima e i bordi della finestra
+const PRINT_GAPS_W: f32 = 24.0;
 /// ingombro massimo dell'anteprima nel pannello di destra
 const PREVIEW_MAX_W: f32 = 240.0;
 const PREVIEW_MAX_H: f32 = 350.0;
@@ -3002,7 +3008,11 @@ fn draw_page_preview(
     };
     // anteprima compatta, affiancata ai controlli
     let s = (max_w / pw_mm).min(max_h / ph_mm);
-    let (rect, resp) = ui.allocate_exact_size(vec2(pw_mm * s, ph_mm * s), egui::Sense::click_and_drag());
+    let page = vec2(pw_mm * s, ph_mm * s);
+    // foglio centrato nella colonna: lo spazio vuoto ai due lati del foglio resta uguale
+    let col_w = ui.available_width().max(page.x);
+    let (row, resp) = ui.allocate_exact_size(vec2(col_w, page.y), egui::Sense::click_and_drag());
+    let rect = Rect::from_min_size(pos2(row.left() + (col_w - page.x) * 0.5, row.top()), page);
     // foglio fisso: il drag muove l'immagine (solo in modalità manuale)
     if manual && resp.dragged() {
         let d = resp.drag_delta();
@@ -3099,8 +3109,10 @@ fn draw_poster_preview(ui: &mut egui::Ui, items: &[PreviewItem], page_mm: (f32, 
         _ => page_mm,
     };
     let s = (max_w / pw_mm).min(max_h / ph_mm);
-    let (rect, _resp) = ui.allocate_exact_size(vec2(pw_mm * s, ph_mm * s), egui::Sense::hover());
-    let rect = rect;
+    let page = vec2(pw_mm * s, ph_mm * s);
+    let col_w = ui.available_width().max(page.x);
+    let (row, _resp) = ui.allocate_exact_size(vec2(col_w, page.y), egui::Sense::hover());
+    let rect = Rect::from_min_size(pos2(row.left() + (col_w - page.x) * 0.5, row.top()), page);
     let painter = ui.painter_at(rect.expand(6.0));
     painter.rect_filled(rect.translate(vec2(3.0, 3.0)), 2.0, Color32::from_black_alpha(90));
     painter.rect_filled(rect, 2.0, Color32::WHITE);
