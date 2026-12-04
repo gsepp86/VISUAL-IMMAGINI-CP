@@ -2116,14 +2116,6 @@ fn print_contents_ui(
     let mut cancel = false;
     let mut close = false;
 
-    // scala leggermente i caratteri: la finestra di stampa deve restare leggibile
-    {
-        let mut st = ui.style().as_ref().clone();
-        for f in st.text_styles.values_mut() {
-            f.size = (f.size * 1.12).round();
-        }
-        *ui.style_mut() = st;
-    }
     ui.set_min_width(PRINT_MIN_W - 40.0);
     if !cfg!(windows) {
         ui.colored_label(Color32::from_rgb(255, 190, 80), i18n::t("La stampa è disponibile solo su Windows."));
@@ -2133,7 +2125,7 @@ fn print_contents_ui(
     ui.horizontal(|ui| {
         ui.label(i18n::t("Stampante:"));
         let sel = p.printers.get(p.selected).cloned().unwrap_or_else(|| i18n::t("Nessuna stampante trovata").to_string());
-        egui::ComboBox::from_id_salt("printer_combo").width(330.0).selected_text(sel).show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt("printer_combo").width(280.0).selected_text(sel).show_ui(ui, |ui| {
             for (i, name) in p.printers.iter().enumerate() {
                 ui.selectable_value(&mut p.selected, i, name.as_str());
             }
@@ -2148,8 +2140,8 @@ fn print_contents_ui(
             ui.horizontal_top(|ui| {
                 // colonna 1: cosa stampare, quante copie, orientamento
                 ui.vertical(|ui| {
-                    ui.set_max_width(340.0);
-                    ui.spacing_mut().item_spacing.y = 4.0;
+                    ui.set_max_width(PRINT_COL1_W);
+                    ui.spacing_mut().item_spacing.y = 3.0;
 
                     ui.label(egui::RichText::new(i18n::t("Cosa stampare")).strong());
                     ui.radio_value(&mut p.scope, Scope::Current, i18n::t("Immagine corrente"));
@@ -2184,7 +2176,7 @@ fn print_contents_ui(
                                 .size(12.0),
                         );
                     }
-                    ui.add_space(6.0);
+                    ui.add_space(4.0);
                     ui.label(egui::RichText::new(i18n::t("Orientamento")).strong());
                     ui.horizontal_wrapped(|ui| {
                         ui.selectable_value(&mut p.orientation, print::Orientation::Auto, i18n::t("Automatico"));
@@ -2193,12 +2185,12 @@ fn print_contents_ui(
                     });
                 });
 
-                ui.add_space(14.0);
+                ui.add_space(12.0);
 
                 // colonna 2: colori, margini, formato foto, regolazioni
                 ui.vertical(|ui| {
-                    ui.set_max_width(420.0);
-                    ui.spacing_mut().item_spacing.y = 4.0;
+                    ui.set_max_width(PRINT_COL2_W);
+                    ui.spacing_mut().item_spacing.y = 3.0;
 
                     ui.label(egui::RichText::new(i18n::t("Colori di stampa")).strong());
                     ui.horizontal_wrapped(|ui| {
@@ -2262,7 +2254,7 @@ fn print_contents_ui(
                             .size(12.0),
                         );
                     }
-                    ui.add_space(6.0);
+                    ui.add_space(4.0);
 
                     ui.label(egui::RichText::new(i18n::t("Regolazione foto")).strong());
                     ui.add(egui::Slider::new(&mut p.brightness, -1.0..=1.0).text(i18n::t("Chiaro / scuro")));
@@ -2275,7 +2267,7 @@ fn print_contents_ui(
             });
 
             // ---------------- azioni, in basso sotto le impostazioni ----------------
-            ui.add_space(8.0);
+            ui.add_space(6.0);
             ui.separator();
             let sel_for_driver = p.printers.get(p.selected).cloned();
             if ui.button(i18n::t("Preferenze e driver della stampante…")).clicked() {
@@ -2314,30 +2306,30 @@ fn print_contents_ui(
                             egui::RichText::new(i18n::t("Stampa")).strong().color(Color32::WHITE),
                         )
                         .fill(PRINT_ACCENT)
-                        .min_size(vec2(140.0, 30.0))
+                        .min_size(vec2(120.0, 26.0))
                     } else {
-                        egui::Button::new(i18n::t("Stampa")).min_size(vec2(140.0, 30.0))
+                        egui::Button::new(i18n::t("Stampa")).min_size(vec2(120.0, 26.0))
                     };
                     if ui.add_enabled(can, print_btn).clicked() {
                         start = true;
                     }
-                    if ui.add_enabled(count > 0, egui::Button::new(i18n::t("Salva in PDF…")).min_size(vec2(150.0, 30.0))).clicked() {
+                    if ui.add_enabled(count > 0, egui::Button::new(i18n::t("Salva in PDF…")).min_size(vec2(130.0, 26.0))).clicked() {
                         save_pdf = true;
                     }
-                    if ui.add(egui::Button::new(i18n::t("Chiudi")).min_size(vec2(90.0, 30.0))).clicked() {
+                    if ui.add(egui::Button::new(i18n::t("Chiudi")).min_size(vec2(76.0, 26.0))).clicked() {
                         close = true;
                     }
                 });
             }
         });
 
-        ui.add_space(14.0);
+        ui.add_space(12.0);
 
         // ---------------- anteprima (destra, per tutta l'altezza) ----------------
         ui.vertical(|ui| {
-            ui.set_max_width(320.0);
-            ui.spacing_mut().item_spacing.y = 4.0;
-            ui.label(egui::RichText::new(i18n::t("Anteprima")).strong().size(18.0));
+            ui.set_max_width(PREVIEW_MAX_W);
+            ui.spacing_mut().item_spacing.y = 3.0;
+            ui.label(egui::RichText::new(i18n::t("Anteprima")).strong().size(16.0));
             let cells = util::cells_per_page(p.per_page, p.repeat as usize);
             let manual = p.manual_place && p.per_page == 1 && p.repeat <= 1;
             if p.poster {
@@ -2603,15 +2595,17 @@ fn shrink(ci: &egui::ColorImage, max: usize) -> egui::ColorImage {
 /// Pagina con tutte le versioni pubblicate.
 /// Dimensioni della finestra di stampa: il contenuto (anteprima + controlli + pulsanti)
 /// deve starci dentro senza scorrimento.
-const PRINT_W: f32 = 1200.0;
-const PRINT_H: f32 = 640.0;
-const PRINT_MIN_W: f32 = 1180.0;
-const PRINT_MIN_H: f32 = 620.0;
+const PRINT_W: f32 = 1030.0;
+const PRINT_H: f32 = 560.0;
+const PRINT_MIN_W: f32 = 1000.0;
+const PRINT_MIN_H: f32 = 556.0;
 /// larghezza delle due colonne delle impostazioni (colonna 1 + colonna 2)
-const PRINT_COLS_W: f32 = 774.0;
+const PRINT_COL1_W: f32 = 286.0;
+const PRINT_COL2_W: f32 = 352.0;
+const PRINT_COLS_W: f32 = PRINT_COL1_W + 12.0 + PRINT_COL2_W;
 /// ingombro massimo dell'anteprima nel pannello di destra
-const PREVIEW_MAX_W: f32 = 310.0;
-const PREVIEW_MAX_H: f32 = 390.0;
+const PREVIEW_MAX_W: f32 = 262.0;
+const PREVIEW_MAX_H: f32 = 330.0;
 /// rosso del pulsante Stampa, come nella bozza
 const PRINT_ACCENT: Color32 = Color32::from_rgb(0x9E, 0x1F, 0x26);
 
