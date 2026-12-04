@@ -211,6 +211,7 @@ pub fn t(it: &'static str) -> &'static str {
         "Preferenze e driver della stampante…" => "Printer preferences and driver…",
         "Stampa in corso… {} di {}" => "Printing… {} of {}",
         "Salva come PDF…" => "Save as PDF…",
+        "Salva in PDF…" => "Save as PDF…",
         "Salva come PDF" => "Save as PDF",
         "Esportazione PDF… {} di {}" => "Exporting PDF… {} of {}",
         "PDF salvato: {}" => "PDF saved: {}",
