@@ -168,6 +168,8 @@ struct PrintUi {
     manual_place: bool,
     img_offset_mm: (f32, f32),
     img_zoom: f32,
+    /// quarti di giro in più dell'immagine (solo con formato personalizzato e posizionamento manuale)
+    img_turn: u8,
     /// ultime impostazioni predefinite viste (per scrivere su file solo le modifiche)
     saved_prefs: String,
 }
@@ -177,6 +179,21 @@ impl PrintUi {
     /// e la stampante non stampa nei primi `printer_margin_mm` mm, che sono già esclusi.
     fn inner_margin_mm(&self) -> f32 {
         (self.margin_mm - self.printer_margin_mm).max(0.0)
+    }
+
+    /// Quarti di giro in più dell'immagine: solo con formato personalizzato,
+    /// posizionamento manuale e una sola foto per pagina.
+    fn image_turn(&self) -> u8 {
+        if self.manual_place
+            && self.photo == PhotoFmt::Custom
+            && !self.poster
+            && self.per_page == 1
+            && self.repeat <= 1
+        {
+            self.img_turn % 4
+        } else {
+            0
+        }
     }
 
     fn new() -> Self {
@@ -211,6 +228,7 @@ impl PrintUi {
             manual_place: false,
             img_offset_mm: (0.0, 0.0),
             img_zoom: 1.0,
+            img_turn: 0,
         }
     }
 }
@@ -1905,9 +1923,19 @@ impl App {
 
     /// Lavoro di stampa con le scelte correnti (None se non c'è niente da stampare).
     fn make_job(&self) -> Option<(print::Job, usize)> {
-        let items = self.print_items();
+        let mut items = self.print_items();
         if items.is_empty() {
             return None;
+        }
+        // quarti di giro scelti a mano per il formato personalizzato
+        let turn = self.print.image_turn();
+        if turn != 0 {
+            if let Some(it) = items.first_mut() {
+                for _ in 0..turn {
+                    it.2 = it.2.map(rot_cw);
+                }
+                it.1 = (it.1 + turn) % 4;
+            }
         }
         let copies = self.print.copies.max(1);
         let repeat = self.print.repeat.max(1);
@@ -2234,6 +2262,9 @@ fn print_contents_ui(
                     if p.photo != photo_before && p.photo == PhotoFmt::Page {
                         p.margin_mm = p.printer_margin_mm.min(30.0);
                     }
+                    if p.photo != photo_before && p.photo != PhotoFmt::Custom {
+                        p.img_turn = 0;
+                    }
                     ui.checkbox(&mut p.poster, i18n::t("Poster su più fogli"));
                     if p.poster {
                         ui.horizontal_wrapped(|ui| {
@@ -2345,10 +2376,11 @@ fn print_contents_ui(
                     p.gap_mm,
                     p.photo.mm(p.custom_cm),
                     manual,
+                    p.image_turn(),
                     &mut p.img_offset_mm,
                     &mut p.img_zoom,
                     PREVIEW_MAX_W,
-                    PREVIEW_MAX_H,
+                    if manual { PREVIEW_MANUAL_MAX_H } else { PREVIEW_MAX_H },
                 );
             }
             ui.label(egui::RichText::new(i18n::t("Foglio fisso: trascina per spostare, rotella per zoom")).color(col::text_dim()).size(12.0));
@@ -2390,7 +2422,7 @@ fn print_contents_ui(
                     if ui.button(i18n::t("Adatta ai margini")).clicked() {
                         // zoom per far stare l'immagine nell'area stampabile
                         if let Some(it) = preview_items.first() {
-                            let (fw, fh) = it.cropped();
+                            let (fw, fh) = it.cropped_turn(p.image_turn());
                             let img_w_mm = fw as f32 / 300.0 * 25.4;
                             let img_h_mm = fh as f32 / 300.0 * 25.4;
                             let printable_w = p.page_mm.0 - 2.0 * p.inner_margin_mm();
@@ -2403,15 +2435,20 @@ fn print_contents_ui(
                     }
                 });
                 ui.horizontal(|ui| {
-                    ui.label(i18n::t("Offset X (mm)"));
+                    ui.label(i18n::t("X"));
                     ui.add(egui::DragValue::new(&mut p.img_offset_mm.0).speed(0.5));
-                    ui.label(i18n::t("Offset Y (mm)"));
+                    ui.label(i18n::t("Y"));
                     ui.add(egui::DragValue::new(&mut p.img_offset_mm.1).speed(0.5));
+                    if p.photo == PhotoFmt::Custom {
+                        if ui.small_button(i18n::t("Ruota 90°")).clicked() {
+                            p.img_turn = (p.img_turn + 1) % 4;
+                        }
+                    }
                 });
             }
             // dimensioni immagine in tempo reale
             if let Some(it) = preview_items.first() {
-                let (fw, fh) = it.cropped();
+                let (fw, fh) = it.cropped_turn(p.image_turn());
                 let img_w_mm = fw as f32 / 300.0 * 25.4;
                 let img_h_mm = fh as f32 / 300.0 * 25.4;
                 let (disp_w, disp_h) = if p.manual_place && manual_available {
@@ -2598,14 +2635,16 @@ fn shrink(ci: &egui::ColorImage, max: usize) -> egui::ColorImage {
 const PRINT_W: f32 = 918.0;
 const PRINT_H: f32 = 478.0;
 const PRINT_MIN_W: f32 = 912.0;
-const PRINT_MIN_H: f32 = 470.0;
+const PRINT_MIN_H: f32 = 476.0;
 /// larghezza delle due colonne delle impostazioni (colonna 1 + colonna 2)
-const PRINT_COL1_W: f32 = 256.0;
-const PRINT_COL2_W: f32 = 336.0;
+const PRINT_COL1_W: f32 = 226.0;
+const PRINT_COL2_W: f32 = 310.0;
 const PRINT_COLS_W: f32 = PRINT_COL1_W + 12.0 + PRINT_COL2_W;
 /// ingombro massimo dell'anteprima nel pannello di destra
-const PREVIEW_MAX_W: f32 = 190.0;
-const PREVIEW_MAX_H: f32 = 264.0;
+const PREVIEW_MAX_W: f32 = 240.0;
+const PREVIEW_MAX_H: f32 = 350.0;
+/// altezza dell'anteprima con posizionamento manuale (sotto ci sono più comandi)
+const PREVIEW_MANUAL_MAX_H: f32 = 272.0;
 /// rosso del pulsante Stampa, come nella bozza
 const PRINT_ACCENT: Color32 = Color32::from_rgb(0x9E, 0x1F, 0x26);
 /// L'avviso "solo su Windows" esiste solo fuori da Windows: il test lo spegne
@@ -2747,6 +2786,7 @@ fn print_prefs(p: &PrintUi) -> Vec<(&'static str, String)> {
         ("stampa.chiaro", p.brightness.to_string()),
         ("stampa.contrasto", p.contrast.to_string()),
         ("stampa.colori", colori.to_string()),
+        ("stampa.rotazione", p.img_turn.to_string()),
     ]
 }
 
@@ -2831,6 +2871,9 @@ fn load_print_prefs(p: &mut PrintUi) {
         Some("bianconero") => print::ColorMode::Gray,
         _ => print::ColorMode::Auto,
     };
+    if let Some(v) = setting(&map, "stampa.rotazione").and_then(|v| v.parse::<u8>().ok()) {
+        p.img_turn = v % 4;
+    }
     p.margin_locked = true;
     p.saved_prefs = print_prefs_key(p);
 }
@@ -2907,13 +2950,28 @@ impl PreviewItem {
 
     /// Rotazione e ritaglio da usare per disegnare la foto; `turn` = ruotata di un quarto di giro in più
     /// (scelta dall'orientamento automatico), come fa la stampa.
-    fn frame(&self, turn: bool) -> (u8, [f32; 4]) {
-        let c = self.crop.unwrap_or(FULL_CROP);
-        if turn {
-            ((self.rot + 1) % 4, rot_cw(c))
+    /// Dimensione come viene stampata, con `turn` quarti di giro in più (90°, 180°, 270°).
+    fn cropped_turn(&self, turn: u8) -> (u32, u32) {
+        let (w, h) = self.cropped();
+        if turn % 2 == 1 {
+            (h, w)
         } else {
-            (self.rot, c)
+            (w, h)
         }
+    }
+
+    /// Rotazione e ritaglio per disegnare la foto, con `turn` quarti di giro in più
+    /// (orientamento automatico o rotazione scelta per il formato personalizzato).
+    fn frame_turn(&self, turn: u8) -> (u8, [f32; 4]) {
+        let mut c = self.crop.unwrap_or(FULL_CROP);
+        for _ in 0..turn % 4 {
+            c = rot_cw(c);
+        }
+        ((self.rot + turn) % 4, c)
+    }
+
+    fn frame(&self, turn: bool) -> (u8, [f32; 4]) {
+        self.frame_turn(turn as u8)
     }
 }
 
@@ -2930,6 +2988,7 @@ fn draw_page_preview(
     gap_mm: f32,
     photo: Option<(f32, f32)>,
     manual: bool,
+    turn: u8,
     offset_mm: &mut (f32, f32),
     zoom: &mut f32,
     max_w: f32,
@@ -2965,7 +3024,7 @@ fn draw_page_preview(
 
     if manual && items.len() == 1 {
         if let Some(it) = items.first() {
-            let (fw, fh) = it.cropped();
+            let (fw, fh) = it.cropped_turn(turn);
             // dimensione immagine in mm a 300 dpi
             let img_w_mm = fw as f32 / 300.0 * 25.4;
             let img_h_mm = fh as f32 / 300.0 * 25.4;
@@ -2986,7 +3045,7 @@ fn draw_page_preview(
                     let full_size = vec2(shown.width(), shown.height());
                     let origin = shown.min;
                     let full_rect = Rect::from_min_size(origin, full_size);
-                    paint_image(&clip, tex, full_rect.center(), full_size, it.rot as u8 % 4);
+                    paint_image(&clip, tex, full_rect.center(), full_size, (it.rot + turn) % 4);
                 }
                 None => {
                     clip.rect_filled(shown, 0.0, Color32::from_rgb(150, 178, 215));
