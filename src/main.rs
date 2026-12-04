@@ -2035,8 +2035,8 @@ impl App {
             egui::ViewportId::from_hash_of("print_window"),
             egui::ViewportBuilder::default()
                 .with_title(i18n::t("Stampa"))
-                .with_inner_size([1120.0, 520.0])
-                .with_min_inner_size([980.0, 440.0]),
+                .with_inner_size([PRINT_W, PRINT_H])
+                .with_min_inner_size([PRINT_MIN_W, PRINT_MIN_H]),
             |ctx, class| {
                 let is_embedded = class == egui::ViewportClass::Embedded || embedded;
                 if is_embedded {
@@ -2090,20 +2090,40 @@ impl App {
 
     #[allow(clippy::too_many_arguments)]
     fn print_contents(&mut self, ui: &mut egui::Ui, _ctx: &egui::Context, preview_items: &[PreviewItem], cur_info: &str, count: usize, n_folder: usize, n_tabs: usize) -> (bool, bool, bool, bool) {
+        let out = print_contents_ui(ui, &mut self.print, preview_items, cur_info, count, n_folder, n_tabs);
+        let key = print_prefs_key(&self.print);
+        if key != self.print.saved_prefs {
+            save_print_prefs(&self.print);
+            self.print.saved_prefs = key;
+        }
+        out
+    }
+}
+
+/// Contenuto della finestra di stampa; separato da `App` per poterlo impaginare anche nei test.
+#[allow(clippy::too_many_arguments)]
+fn print_contents_ui(ui: &mut egui::Ui, p: &mut PrintUi, preview_items: &[PreviewItem], cur_info: &str, count: usize, n_folder: usize, n_tabs: usize) -> (bool, bool, bool, bool) {
         let mut start = false;
         let mut save_pdf = false;
         let mut cancel = false;
         let mut close = false;
         {
-            let p = &mut self.print;
-            ui.set_min_width(960.0);
+            // scala leggermente i caratteri: la finestra di stampa deve restare leggibile
+            {
+                let mut st = ui.style().as_ref().clone();
+                for f in st.text_styles.values_mut() {
+                    f.size = (f.size * 1.12).round();
+                }
+                *ui.style_mut() = st;
+            }
+            ui.set_min_width(1040.0);
             if !cfg!(windows) {
                 ui.colored_label(Color32::from_rgb(255, 190, 80), i18n::t("La stampa è disponibile solo su Windows."));
             }
             ui.horizontal(|ui| {
                 ui.label(i18n::t("Stampante:"));
                 let sel = p.printers.get(p.selected).cloned().unwrap_or_else(|| i18n::t("Nessuna stampante trovata").to_string());
-                egui::ComboBox::from_id_salt("printer_combo").width(300.0).selected_text(sel).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("printer_combo").width(330.0).selected_text(sel).show_ui(ui, |ui| {
                     for (i, name) in p.printers.iter().enumerate() {
                         ui.selectable_value(&mut p.selected, i, name.as_str());
                     }
@@ -2113,7 +2133,7 @@ impl App {
 
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
-                    ui.set_max_width(240.0);
+                    ui.set_max_width(250.0);
                     ui.spacing_mut().item_spacing.y = 4.0;
                     ui.label(egui::RichText::new(i18n::t("Cosa stampare")).strong());
                     ui.radio_value(&mut p.scope, Scope::Current, i18n::t("Immagine corrente"));
@@ -2137,7 +2157,7 @@ impl App {
                         ui.add(egui::DragValue::new(&mut p.repeat).range(1..=16));
                     });
                     ui.checkbox(&mut p.use_defaults, i18n::t("Usa queste impostazioni come predefinite"));
-                    ui.label(egui::RichText::new(cur_info.to_string()).color(col::text_dim()).size(11.0));
+                    ui.label(egui::RichText::new(cur_info.to_string()).color(col::text_dim()).size(12.0));
                     if let Some((w, h)) = p.photo.mm(p.custom_cm) {
                         ui.label(
                             egui::RichText::new(i18n::fill(
@@ -2145,13 +2165,13 @@ impl App {
                                 &[format!("{:.0}", w / 10.0), format!("{:.0}", h / 10.0)],
                             ))
                                 .color(col::text_dim())
-                                .size(11.0),
+                                .size(12.0),
                         );
                     }
                 });
                 ui.add_space(8.0);
                 ui.vertical(|ui| {
-                    ui.set_max_width(250.0);
+                    ui.set_max_width(285.0);
                     ui.spacing_mut().item_spacing.y = 4.0;
                     ui.label(egui::RichText::new(i18n::t("Orientamento")).strong());
                     ui.horizontal_wrapped(|ui| {
@@ -2170,7 +2190,7 @@ impl App {
                     ui.label(
                         egui::RichText::new(i18n::t("B/N: scala di grigi; Automatico solo per foto già in grigio"))
                             .color(col::text_dim())
-                            .size(11.0),
+                            .size(12.0),
                     );
                     ui.add(egui::Slider::new(&mut p.margin_mm, 0.0..=30.0).text(i18n::t("Margine (mm)")));
                     {
@@ -2180,7 +2200,7 @@ impl App {
                                 &[format!("{:.1}", p.printer_margin_mm)],
                             ))
                                 .color(col::text_dim())
-                                .size(11.0),
+                                .size(12.0),
                         );
                     }
                     ui.add(egui::Slider::new(&mut p.gap_mm, 0.0..=20.0).text(i18n::t("Spazio tra le foto (mm)")));
@@ -2221,7 +2241,7 @@ impl App {
                                 ],
                             ))
                             .color(col::text_dim())
-                            .size(11.0),
+                            .size(12.0),
                         );
                     }
                 });
@@ -2230,14 +2250,15 @@ impl App {
                     ui.label(egui::RichText::new(i18n::t("Anteprima")).strong());
                     ui.horizontal_top(|ui| {
                         ui.vertical(|ui| {
+                            ui.set_max_width(245.0);
                             let cells = util::cells_per_page(p.per_page, p.repeat as usize);
                             let manual = p.manual_place && p.per_page == 1 && p.repeat <= 1;
                             if p.poster {
-                                draw_poster_preview(ui, preview_items, p.page_mm, p.poster_cols, p.poster_rows, p.orientation, 240.0, 290.0);
+                                draw_poster_preview(ui, preview_items, p.page_mm, p.poster_cols, p.poster_rows, p.orientation, 245.0, 265.0);
                             } else {
-                                draw_page_preview(ui, preview_items, p.page_mm, cells, p.orientation, p.inner_margin_mm(), p.gap_mm, p.photo.mm(p.custom_cm), manual, &mut p.img_offset_mm, &mut p.img_zoom, 240.0, 290.0);
+                                draw_page_preview(ui, preview_items, p.page_mm, cells, p.orientation, p.inner_margin_mm(), p.gap_mm, p.photo.mm(p.custom_cm), manual, &mut p.img_offset_mm, &mut p.img_zoom, 245.0, 265.0);
                             }
-                            ui.label(egui::RichText::new(i18n::t("Foglio fisso: trascina per spostare, rotella per zoom")).color(col::text_dim()).size(11.0));
+                            ui.label(egui::RichText::new(i18n::t("Foglio fisso: trascina per spostare, rotella per zoom")).color(col::text_dim()).size(12.0));
                             let pages = if p.poster {
                                 (p.poster_cols * p.poster_rows) as usize
                             } else {
@@ -2248,11 +2269,11 @@ impl App {
                             } else {
                                 i18n::fill(i18n::t("{} immagini → {} pagine"), &[count.to_string(), pages.to_string()])
                             };
-                            ui.label(egui::RichText::new(testo).color(col::text_dim()).size(11.0));
+                            ui.label(egui::RichText::new(testo).color(col::text_dim()).size(12.0));
                         });
                         ui.add_space(8.0);
                         ui.vertical(|ui| {
-                            ui.set_max_width(235.0);
+                            ui.set_max_width(240.0);
                             ui.spacing_mut().item_spacing.y = 4.0;
                             // posizionamento manuale (solo 1 foto per pagina)
                             let manual_available = !p.poster && p.per_page == 1 && p.repeat <= 1;
@@ -2264,7 +2285,7 @@ impl App {
                                 ui.label(
                                     egui::RichText::new(i18n::t("Sposta e zoom: disponibile con 1 foto per pagina"))
                                         .color(col::text_dim())
-                                        .size(11.0),
+                                        .size(12.0),
                                 );
                             }
                             if p.manual_place && manual_available {
@@ -2316,7 +2337,7 @@ impl App {
                                 ui.label(egui::RichText::new(i18n::fill(
                                     i18n::t("Immagine: {} × {} mm ({} × {} px)"),
                                     &[format!("{:.1}", disp_w), format!("{:.1}", disp_h), fw.to_string(), fh.to_string()],
-                                )).color(col::text_dim()).size(12.0));
+                                )).color(col::text_dim()).size(13.0));
                             }
                             ui.label(egui::RichText::new(i18n::t("Regolazione foto")).strong());
                             ui.add(egui::Slider::new(&mut p.brightness, -1.0..=1.0).text(i18n::t("Chiaro / scuro")));
@@ -2376,15 +2397,7 @@ impl App {
                 });
             }
         }
-        let key = print_prefs_key(&self.print);
-        if key != self.print.saved_prefs {
-            save_print_prefs(&self.print);
-            self.print.saved_prefs = key;
-        }
         (start, save_pdf, cancel, close)
-    }
-
-
 }
 
 // ---------------------------------------------------------------------------
@@ -2549,6 +2562,13 @@ fn shrink(ci: &egui::ColorImage, max: usize) -> egui::ColorImage {
 }
 
 /// Pagina con tutte le versioni pubblicate.
+/// Dimensioni della finestra di stampa: il contenuto (anteprima + controlli + pulsanti)
+/// deve starci dentro senza scorrimento.
+const PRINT_W: f32 = 1130.0;
+const PRINT_H: f32 = 540.0;
+const PRINT_MIN_W: f32 = 1090.0;
+const PRINT_MIN_H: f32 = 515.0;
+
 const RELEASES_PAGE: &str = "https://github.com/gsepp86/VISUAL-IMMAGINI-CP/releases";
 /// Ultima versione pubblicata (solo lettura, nessun dato dell'utente viene inviato).
 const RELEASES_API: &str = "https://api.github.com/repos/gsepp86/VISUAL-IMMAGINI-CP/releases/latest";
@@ -3173,5 +3193,49 @@ fn menu_item(ui: &mut egui::Ui, text: &str, shortcut: &str, enabled: bool) -> bo
         true
     } else {
         false
+    }
+}
+
+#[cfg(test)]
+mod layout_probe {
+    use super::*;
+
+    /// Impagina la finestra di stampa senza backend grafico e restituisce lo spazio occupato.
+    fn measure(screen: egui::Vec2, manual: bool) -> egui::Vec2 {
+        let ctx = egui::Context::default();
+        let mut p = PrintUi::new();
+        p.printers = vec!["Stampante di prova".to_string()];
+        p.manual_place = manual;
+        p.per_page = 1;
+        p.repeat = 1;
+        let mut input = egui::RawInput::default();
+        input.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen));
+        let mut used = egui::Vec2::ZERO;
+        for _ in 0..3 {
+            input.time = Some(1.0);
+            let _ = ctx.run(input.clone(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let out = egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
+                        print_contents_ui(ui, &mut p, &[], "Foto corrente: 848 × 1200 px", 1, 16, 1)
+                    });
+                    used = out.content_size;
+                });
+            });
+        }
+        used
+    }
+
+    /// Stampa, Salva come PDF, Chiudi, Posizionamento manuale e misure devono restare
+    /// dentro la finestra alla dimensione iniziale e a quella minima.
+    #[test]
+    fn print_window_fits() {
+        for manual in [false, true] {
+            for (w, h) in [(PRINT_W, PRINT_H), (PRINT_MIN_W, PRINT_MIN_H)] {
+                let used = measure(egui::vec2(w, h), manual);
+                println!("manual={manual} finestra={w}×{h} occupato={used:?}");
+                assert!(used.y <= h - 16.0, "contenuto più alto della finestra {w}×{h}: {used:?}");
+                assert!(used.x <= w - 16.0, "contenuto più largo della finestra {w}×{h}: {used:?}");
+            }
+        }
     }
 }
