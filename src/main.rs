@@ -2117,7 +2117,7 @@ fn print_contents_ui(
     let mut close = false;
 
     ui.set_min_width(PRINT_MIN_W - 40.0);
-    if !cfg!(windows) {
+    if !cfg!(windows) && PLATFORM_NOTE.load(Ordering::Relaxed) {
         ui.colored_label(Color32::from_rgb(255, 190, 80), i18n::t("La stampa è disponibile solo su Windows."));
     }
 
@@ -2596,9 +2596,9 @@ fn shrink(ci: &egui::ColorImage, max: usize) -> egui::ColorImage {
 /// Dimensioni della finestra di stampa: il contenuto (anteprima + controlli + pulsanti)
 /// deve starci dentro senza scorrimento.
 const PRINT_W: f32 = 918.0;
-const PRINT_H: f32 = 458.0;
-const PRINT_MIN_W: f32 = 906.0;
-const PRINT_MIN_H: f32 = 448.0;
+const PRINT_H: f32 = 478.0;
+const PRINT_MIN_W: f32 = 912.0;
+const PRINT_MIN_H: f32 = 470.0;
 /// larghezza delle due colonne delle impostazioni (colonna 1 + colonna 2)
 const PRINT_COL1_W: f32 = 256.0;
 const PRINT_COL2_W: f32 = 336.0;
@@ -2608,6 +2608,9 @@ const PREVIEW_MAX_W: f32 = 190.0;
 const PREVIEW_MAX_H: f32 = 264.0;
 /// rosso del pulsante Stampa, come nella bozza
 const PRINT_ACCENT: Color32 = Color32::from_rgb(0x9E, 0x1F, 0x26);
+/// L'avviso "solo su Windows" esiste solo fuori da Windows: il test lo spegne
+/// per misurare la stessa impaginazione della build Windows.
+static PLATFORM_NOTE: AtomicBool = AtomicBool::new(true);
 
 const RELEASES_PAGE: &str = "https://github.com/gsepp86/VISUAL-IMMAGINI-CP/releases";
 /// Ultima versione pubblicata (solo lettura, nessun dato dell'utente viene inviato).
@@ -3243,6 +3246,7 @@ mod layout_probe {
     /// Impagina la finestra di stampa senza backend grafico e restituisce lo spazio occupato.
     fn measure(screen: egui::Vec2, manual: bool) -> egui::Vec2 {
         let ctx = egui::Context::default();
+        PLATFORM_NOTE.store(false, Ordering::Relaxed);
         let mut p = PrintUi::new();
         p.printers = vec!["Stampante di prova".to_string()];
         p.manual_place = manual;
@@ -3262,6 +3266,7 @@ mod layout_probe {
                 });
             });
         }
+        PLATFORM_NOTE.store(true, Ordering::Relaxed);
         used
     }
 
@@ -3273,8 +3278,7 @@ mod layout_probe {
             for (w, h) in [(PRINT_W, PRINT_H), (PRINT_MIN_W, PRINT_MIN_H)] {
                 let used = measure(egui::vec2(w, h), manual);
                 println!("manual={manual} finestra={w}×{h} occupato={used:?}");
-                let slack = if cfg!(windows) { 0.0 } else { 34.0 };
-                assert!(used.y <= h - 16.0 + slack, "contenuto più alto della finestra {w}×{h}: {used:?}");
+                assert!(used.y <= h - 16.0, "contenuto più alto della finestra {w}×{h}: {used:?}");
                 assert!(used.x <= w - 16.0, "contenuto più largo della finestra {w}×{h}: {used:?}");
             }
         }
