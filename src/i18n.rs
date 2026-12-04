@@ -221,6 +221,7 @@ pub fn t(it: &'static str) -> &'static str {
         "Annulla stampa" => "Cancel printing",
         "Annulla esportazione" => "Cancel export",
         "Chiudi" => "Close",
+        "Chiudi la finestra a stampa eseguita" => "Close the window when printing finishes",
         "Stampa completata." => "Printing completed.",
         "Stampa annullata." => "Printing cancelled.",
         "Errore: {}" => "Error: {}",

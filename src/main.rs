@@ -170,6 +170,8 @@ struct PrintUi {
     img_zoom: f32,
     /// quarti di giro in più dell'immagine (solo con formato personalizzato e posizionamento manuale)
     img_turn: u8,
+    /// chiude la finestra di stampa quando la stampa è finita
+    auto_close: bool,
     /// ultime impostazioni predefinite viste (per scrivere su file solo le modifiche)
     saved_prefs: String,
 }
@@ -229,6 +231,7 @@ impl PrintUi {
             img_offset_mm: (0.0, 0.0),
             img_zoom: 1.0,
             img_turn: 0,
+            auto_close: false,
         }
     }
 }
@@ -1861,6 +1864,7 @@ impl App {
 
     fn poll_print(&mut self) {
         let mut finished = false;
+        let mut printed = false;
         if let Some(run) = &mut self.print.running {
             while let Ok(msg) = run.rx.try_recv() {
                 match msg {
@@ -1876,6 +1880,7 @@ impl App {
                             }
                             None => i18n::t("Stampa completata.").to_string(),
                         };
+                        printed = run.pdf.is_none();
                         finished = true;
                     }
                     print::Msg::Cancelled => {
@@ -1891,6 +1896,10 @@ impl App {
         }
         if finished {
             self.print.running = None;
+            // chiusura automatica solo dopo una stampa riuscita (non per PDF, annullamenti o errori)
+            if printed && self.print.auto_close {
+                self.print.open = false;
+            }
         }
     }
 
@@ -2145,6 +2154,13 @@ fn print_contents_ui(
     let mut close = false;
 
     ui.set_min_width(PRINT_MIN_W - 40.0);
+    // testi un po' più grandi: riempiono il poco spazio bianco che resta a destra
+    ui.style_mut()
+        .text_styles
+        .insert(egui::TextStyle::Body, egui::FontId::proportional(14.5));
+    ui.style_mut()
+        .text_styles
+        .insert(egui::TextStyle::Button, egui::FontId::proportional(14.5));
     if !cfg!(windows) && PLATFORM_NOTE.load(Ordering::Relaxed) {
         ui.colored_label(Color32::from_rgb(255, 190, 80), i18n::t("La stampa è disponibile solo su Windows."));
     }
@@ -2164,8 +2180,11 @@ fn print_contents_ui(
     ui.horizontal_top(|ui| {
         // le colonne prendono lo spazio che resta accanto all'anteprima: il foglio finisce
         // vicino al bordo destro come dal lato opposto, senza spazio vuoto laterale
-        let cols_total = (ui.available_width() - PREVIEW_MAX_W - PRINT_GAPS_W).max(PRINT_COLS_MIN_W);
-        let col1_w = (cols_total * 0.40).round();
+        let gap = ui.spacing().item_spacing.x;
+        // spazi: fra le due colonne (gap + 8 + gap) e fra le colonne e l'anteprima
+        let cols_total = (ui.available_width() - PREVIEW_MAX_W - PRINT_GAPS_W - 2.0 * (gap + 8.0 + gap))
+            .max(PRINT_COLS_MIN_W);
+        let col1_w = (cols_total * 0.48).round();
         let col2_w = cols_total - col1_w;
 
         // ---------------- impostazioni e azioni (sinistra) ----------------
@@ -2193,13 +2212,25 @@ fn print_contents_ui(
                     });
                     ui.horizontal(|ui| {
                         ui.label(i18n::t("Copie:"));
+                        if ui.small_button("−").clicked() {
+                            p.copies = p.copies.saturating_sub(1).max(1);
+                        }
                         ui.add(egui::DragValue::new(&mut p.copies).range(1..=99));
+                        if ui.small_button("+").clicked() {
+                            p.copies = (p.copies + 1).min(99);
+                        }
                         ui.add_space(8.0);
                         ui.label(i18n::t("Ripetizioni:")).on_hover_text(i18n::t("Stessa foto più volte nel foglio"));
+                        if ui.small_button("−").clicked() {
+                            p.repeat = p.repeat.saturating_sub(1).max(1);
+                        }
                         ui.add(egui::DragValue::new(&mut p.repeat).range(1..=16));
+                        if ui.small_button("+").clicked() {
+                            p.repeat = (p.repeat + 1).min(16);
+                        }
                     });
                     ui.checkbox(&mut p.use_defaults, i18n::t("Usa queste impostazioni come predefinite"));
-                    ui.label(egui::RichText::new(cur_info.to_string()).color(col::text_dim()).size(12.0));
+                    ui.label(egui::RichText::new(cur_info.to_string()).color(col::text_dim()).size(13.0));
                     if let Some((w, h)) = p.photo.mm(p.custom_cm) {
                         ui.label(
                             egui::RichText::new(i18n::fill(
@@ -2207,7 +2238,7 @@ fn print_contents_ui(
                                 &[format!("{:.0}", w / 10.0), format!("{:.0}", h / 10.0)],
                             ))
                                 .color(col::text_dim())
-                                .size(12.0),
+                                .size(13.0),
                         );
                     }
                     ui.add_space(4.0);
@@ -2219,7 +2250,7 @@ fn print_contents_ui(
                     });
                 });
 
-                ui.add_space(12.0);
+                ui.add_space(8.0);
 
                 // colonna 2: colori, margini, formato foto, regolazioni
                 ui.vertical(|ui| {
@@ -2235,7 +2266,7 @@ fn print_contents_ui(
                     ui.label(
                         egui::RichText::new(i18n::t("B/N: scala di grigi; Automatico solo per foto già in grigio"))
                             .color(col::text_dim())
-                            .size(12.0),
+                            .size(13.0),
                     );
                     ui.add(egui::Slider::new(&mut p.margin_mm, 0.0..=30.0).text(i18n::t("Margine (mm)")));
                     ui.label(
@@ -2244,7 +2275,7 @@ fn print_contents_ui(
                             &[format!("{:.1}", p.printer_margin_mm)],
                         ))
                             .color(col::text_dim())
-                            .size(12.0),
+                            .size(13.0),
                     );
                     ui.add(egui::Slider::new(&mut p.gap_mm, 0.0..=20.0).text(i18n::t("Spazio tra le foto (mm)")));
                     ui.add_space(4.0);
@@ -2288,7 +2319,7 @@ fn print_contents_ui(
                                 ],
                             ))
                             .color(col::text_dim())
-                            .size(12.0),
+                            .size(13.0),
                         );
                     }
                     ui.add_space(4.0);
@@ -2357,16 +2388,17 @@ fn print_contents_ui(
                         close = true;
                     }
                 });
+                ui.checkbox(&mut p.auto_close, i18n::t("Chiudi la finestra a stampa eseguita"));
             }
         });
 
-        ui.add_space(12.0);
+        ui.add_space(8.0);
 
         // ---------------- anteprima (destra, per tutta l'altezza) ----------------
         ui.vertical(|ui| {
             ui.set_max_width(PREVIEW_MAX_W);
             ui.spacing_mut().item_spacing.y = 3.0;
-            ui.label(egui::RichText::new(i18n::t("Anteprima")).strong().size(16.0));
+            ui.label(egui::RichText::new(i18n::t("Anteprima")).strong().size(17.0));
             let cells = util::cells_per_page(p.per_page, p.repeat as usize);
             let manual = p.manual_place && p.per_page == 1 && p.repeat <= 1;
             if p.poster {
@@ -2389,7 +2421,7 @@ fn print_contents_ui(
                     if manual { PREVIEW_MANUAL_MAX_H } else { PREVIEW_MAX_H },
                 );
             }
-            ui.label(egui::RichText::new(i18n::t("Foglio fisso: trascina per spostare, rotella per zoom")).color(col::text_dim()).size(12.0));
+            ui.label(egui::RichText::new(i18n::t("Foglio fisso: trascina per spostare, rotella per zoom")).color(col::text_dim()).size(13.0));
             let pages = if p.poster {
                 (p.poster_cols * p.poster_rows) as usize
             } else {
@@ -2400,7 +2432,7 @@ fn print_contents_ui(
             } else {
                 i18n::fill(i18n::t("{} immagini → {} pagine"), &[count.to_string(), pages.to_string()])
             };
-            ui.label(egui::RichText::new(testo).color(col::text_dim()).size(12.0));
+            ui.label(egui::RichText::new(testo).color(col::text_dim()).size(13.0));
 
             let manual_available = !p.poster && p.per_page == 1 && p.repeat <= 1;
             ui.add_enabled_ui(manual_available, |ui| {
@@ -2411,7 +2443,7 @@ fn print_contents_ui(
                 ui.label(
                     egui::RichText::new(i18n::t("Sposta e zoom: disponibile con 1 foto per pagina"))
                         .color(col::text_dim())
-                        .size(12.0),
+                        .size(13.0),
                 );
             }
             if p.manual_place && manual_available {
@@ -2639,18 +2671,19 @@ fn shrink(ci: &egui::ColorImage, max: usize) -> egui::ColorImage {
 /// Dimensioni della finestra di stampa: il contenuto (anteprima + controlli + pulsanti)
 /// deve starci dentro senza scorrimento.
 const PRINT_W: f32 = 918.0;
-const PRINT_H: f32 = 478.0;
+/// (1,5 cm in più in altezza rispetto al contenuto: mostra tutti i comandi manuali)
+const PRINT_H: f32 = 520.0;
 const PRINT_MIN_W: f32 = 912.0;
-const PRINT_MIN_H: f32 = 476.0;
+const PRINT_MIN_H: f32 = 518.0;
 /// larghezza minima complessiva delle due colonne delle impostazioni
 const PRINT_COLS_MIN_W: f32 = 520.0;
 /// spazio riservato fra le due colonne, l'anteprima e i bordi della finestra
-const PRINT_GAPS_W: f32 = 24.0;
+const PRINT_GAPS_W: f32 = 10.0;
 /// ingombro massimo dell'anteprima nel pannello di destra
 const PREVIEW_MAX_W: f32 = 240.0;
 const PREVIEW_MAX_H: f32 = 350.0;
 /// altezza dell'anteprima con posizionamento manuale (sotto ci sono più comandi)
-const PREVIEW_MANUAL_MAX_H: f32 = 272.0;
+const PREVIEW_MANUAL_MAX_H: f32 = 300.0;
 /// rosso del pulsante Stampa, come nella bozza
 const PRINT_ACCENT: Color32 = Color32::from_rgb(0x9E, 0x1F, 0x26);
 /// L'avviso "solo su Windows" esiste solo fuori da Windows: il test lo spegne
