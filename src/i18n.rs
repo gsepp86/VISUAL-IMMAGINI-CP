@@ -151,16 +151,23 @@ pub fn t(it: &'static str) -> &'static str {
         "Bianco e nero stampa in scala di grigi; Automatico lo usa solo per le foto già in grigio" => {
             "Black and white prints in grayscale; Automatic uses it only for photos already in gray"
         }
+        "B/N: scala di grigi; Automatico solo per foto già in grigio" => {
+            "B/W: grayscale; Automatic only for photos already gray"
+        }
         "Margine (mm)" => "Margin (mm)",
         "Margine minimo della stampante: {} mm (misurato dal bordo del foglio)" => {
             "Printer minimum margin: {} mm (measured from the paper edge)"
         }
+        "Margine minimo stampante: {} mm" => "Printer minimum margin: {} mm",
         "Spazio tra le foto (mm)" => "Space between photos (mm)",
         "Dimensione foto" => "Photo size",
         "Adatta al foglio (massimo ingrandimento)" => "Fit the sheet (maximum enlargement)",
         "10×15 cm (in proporzione)" => "10×15 cm (proportional)",
         "13×18 cm (in proporzione)" => "13×18 cm (proportional)",
         "Personalizzato (in proporzione)" => "Custom (proportional)",
+        "10×15 cm" => "10×15 cm",
+        "13×18 cm" => "13×18 cm",
+        "Personalizzato" => "Custom",
         "Larghezza" => "Width",
         "Altezza" => "Height",
         "Poster su più fogli" => "Poster across multiple sheets",
@@ -170,6 +177,11 @@ pub fn t(it: &'static str) -> &'static str {
             "A single image spread over {} sheets. To join them without seams, overlap the edges by about {} mm."
         }
         "Numero di copie" => "Number of copies",
+        "Un'immagine su {} fogli; sovrapponi i bordi di circa {} mm." => {
+            "One image on {} sheets; overlap the edges by about {} mm."
+        }
+        "Copie:" => "Copies:",
+        "Ripetizioni:" => "Repeats:",
         "Usa queste impostazioni come predefinite" => "Use these settings as defaults",
         "Ogni foto a {}×{} cm, ridotta in proporzione se il foglio è più piccolo" => {
             "Each photo at {}×{} cm, scaled proportionally if the sheet is smaller"
@@ -178,7 +190,13 @@ pub fn t(it: &'static str) -> &'static str {
         "Anteprima reale: prima pagina, come verrà stampata" => "Real preview: first page as it will be printed",
         "Trascina l'anteprima con il mouse per centrarla" => "Drag the preview with the mouse to center it",
         "Foglio fisso: trascina l'immagine per spostarla, rotella per zoomare" => "Fixed sheet: drag the image to move it, wheel to zoom",
+        "Foglio fisso: trascina per spostare, rotella per zoom" => "Fixed sheet: drag to move, wheel to zoom",
         "Posizionamento manuale (centra/adatta ai margini)" => "Manual positioning (center/fit to margins)",
+        "Posizionamento manuale" => "Manual positioning",
+        "Centra/adatta ai margini" => "Center/fit to margins",
+        "Sposta e zoom: disponibile con 1 foto per pagina" => {
+            "Move and zoom: available with 1 photo per page"
+        }
         "Zoom" => "Zoom",
         "Centra" => "Center",
         "Adatta ai margini" => "Fit to margins",
