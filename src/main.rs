@@ -127,6 +127,18 @@ struct Running {
     pdf: Option<PathBuf>,
 }
 
+/// Regolazioni con cui sono state preparate le anteprime di stampa
+/// (le anteprime si rifanno solo quando cambiano).
+#[derive(Clone, Copy, PartialEq)]
+struct PrintLook {
+    brightness: f32,
+    contrast: f32,
+    saturation: f32,
+    temperature: f32,
+    invert: bool,
+    color_mode: print::ColorMode,
+}
+
 struct PrintUi {
     open: bool,
     scope: Scope,
@@ -146,12 +158,17 @@ struct PrintUi {
     printer_margin_mm: f32,
     brightness: f32,
     contrast: f32,
+    /// saturazione e temperatura colore (-1..1): contano solo con stampa a colori o automatica
+    saturation: f32,
+    temperature: f32,
+    /// stampa il negativo, vale anche per il bianco e nero
+    invert: bool,
     /// colori, bianco e nero (scala di grigi) o automatico
     color_mode: print::ColorMode,
     /// numero di copie da stampare
     copies: u32,
     /// valori con cui sono state preparate le anteprime
-    tone_applied: Option<(f32, f32, print::ColorMode)>,
+    tone_applied: Option<PrintLook>,
     /// copie della stessa foto nel foglio (1 = nessuna ripetizione)
     repeat: u32,
     /// dimensione personalizzata in cm (larghezza, altezza)
@@ -217,6 +234,9 @@ impl PrintUi {
             printer_margin_mm: 5.0,
             brightness: 0.0,
             contrast: 0.0,
+            saturation: 0.0,
+            temperature: 0.0,
+            invert: false,
             color_mode: print::ColorMode::Auto,
             tone_applied: None,
             repeat: 1,
@@ -782,21 +802,30 @@ impl App {
         }
     }
 
-    /// Prepara le anteprime di stampa con chiaro/scuro, contrasto e colori (rifatte solo quando cambiano).
+    /// Prepara le anteprime di stampa con chiaro/scuro, contrasto, colori e inversione
+    /// (rifatte solo quando cambiano).
     fn refresh_print_tex(&mut self, ctx: &egui::Context) {
-        let want = (self.print.brightness, self.print.contrast, self.print.color_mode);
+        let want = PrintLook {
+            brightness: self.print.brightness,
+            contrast: self.print.contrast,
+            saturation: self.print.saturation,
+            temperature: self.print.temperature,
+            invert: self.print.invert,
+            color_mode: self.print.color_mode,
+        };
         if self.print.tone_applied != Some(want) {
             self.print.tone_applied = Some(want);
             self.print_tex.clear();
         }
-        let lut = util::tone_lut(want.0, want.1);
+        let lut = util::tone_lut(want.brightness, want.contrast);
+        let adj = util::ColorAdjust { saturation: want.saturation, warmth: want.temperature, invert: want.invert };
         for (path, _, _) in self.first_sheet_items() {
             if self.print_tex.contains_key(&path) {
                 continue;
             }
             let Some(src) = self.small_src.get(&path) else { continue };
             // stesso criterio della stampa: "Automatico" va in grigio solo per le foto già in grigio
-            let gray = match want.2 {
+            let gray = match want.color_mode {
                 print::ColorMode::Color => false,
                 print::ColorMode::Gray => true,
                 print::ColorMode::Auto => color_image_is_gray(src),
@@ -806,9 +835,10 @@ impl App {
                 let [r, g, b, a] = px.to_array();
                 let (r, g, b) = (lut[r as usize], lut[g as usize], lut[b as usize]);
                 *px = if gray {
-                    let y = gray_level(r, g, b);
+                    let y = adj.apply_gray(gray_level(r, g, b));
                     egui::Color32::from_rgba_premultiplied(y, y, y, a)
                 } else {
+                    let [r, g, b] = adj.apply([r, g, b]);
                     egui::Color32::from_rgba_premultiplied(r, g, b, a)
                 };
             }
@@ -1967,6 +1997,8 @@ impl App {
             gap_mm: self.print.gap_mm,
             photo_mm: self.print.photo.mm(self.print.custom_cm),
             tone: (self.print.brightness, self.print.contrast),
+            color: (self.print.saturation, self.print.temperature),
+            invert: self.print.invert,
             copies,
             color_mode: self.print.color_mode,
             page_mm: self.print.page_mm,
@@ -2327,10 +2359,25 @@ fn print_contents_ui(
                     ui.label(egui::RichText::new(i18n::t("Regolazione foto")).strong());
                     ui.add(egui::Slider::new(&mut p.brightness, -1.0..=1.0).text(i18n::t("Chiaro / scuro")));
                     ui.add(egui::Slider::new(&mut p.contrast, -1.0..=1.0).text(i18n::t("Contrasto")));
-                    if ui.button(i18n::t("Reimposta")).clicked() {
-                        p.brightness = 0.0;
-                        p.contrast = 0.0;
-                    }
+                    // i colori si regolano solo quando la stampa non è in bianco e nero
+                    let colori = p.color_mode != print::ColorMode::Gray;
+                    ui.add_enabled_ui(colori, |ui| {
+                        ui.add(egui::Slider::new(&mut p.saturation, -1.0..=1.0).text(i18n::t("Saturazione")));
+                        ui.add(egui::Slider::new(&mut p.temperature, -1.0..=1.0).text(i18n::t("Temperatura colore")));
+                    })
+                    .response
+                    .on_hover_text(i18n::t("I colori si regolano con stampa a colori o automatica"));
+                    ui.horizontal(|ui| {
+                        ui.toggle_value(&mut p.invert, i18n::t("Inverti colori"))
+                            .on_hover_text(i18n::t("Stampa il negativo: vale anche per il bianco e nero"));
+                        if ui.button(i18n::t("Reimposta")).clicked() {
+                            p.brightness = 0.0;
+                            p.contrast = 0.0;
+                            p.saturation = 0.0;
+                            p.temperature = 0.0;
+                            p.invert = false;
+                        }
+                    });
                 });
             });
 
@@ -2671,10 +2718,10 @@ fn shrink(ci: &egui::ColorImage, max: usize) -> egui::ColorImage {
 /// Dimensioni della finestra di stampa: il contenuto (anteprima + controlli + pulsanti)
 /// deve starci dentro senza scorrimento.
 const PRINT_W: f32 = 918.0;
-/// (1,5 cm in più in altezza rispetto al contenuto: mostra tutti i comandi manuali)
-const PRINT_H: f32 = 520.0;
+/// (comprende i comandi di regolazione dei colori e dell'inversione sotto chiaro/scuro)
+const PRINT_H: f32 = 620.0;
 const PRINT_MIN_W: f32 = 912.0;
-const PRINT_MIN_H: f32 = 518.0;
+const PRINT_MIN_H: f32 = 618.0;
 /// larghezza minima complessiva delle due colonne delle impostazioni
 const PRINT_COLS_MIN_W: f32 = 520.0;
 /// spazio riservato fra le due colonne, l'anteprima e i bordi della finestra
@@ -2824,6 +2871,9 @@ fn print_prefs(p: &PrintUi) -> Vec<(&'static str, String)> {
         ("stampa.poster_righe", p.poster_rows.to_string()),
         ("stampa.chiaro", p.brightness.to_string()),
         ("stampa.contrasto", p.contrast.to_string()),
+        ("stampa.saturazione", p.saturation.to_string()),
+        ("stampa.temperatura", p.temperature.to_string()),
+        ("stampa.inverti", if p.invert { "1" } else { "0" }.to_string()),
         ("stampa.colori", colori.to_string()),
         ("stampa.rotazione", p.img_turn.to_string()),
     ]
@@ -2905,6 +2955,13 @@ fn load_print_prefs(p: &mut PrintUi) {
     if let Some(v) = num("stampa.contrasto") {
         p.contrast = v.clamp(-1.0, 1.0);
     }
+    if let Some(v) = num("stampa.saturazione") {
+        p.saturation = v.clamp(-1.0, 1.0);
+    }
+    if let Some(v) = num("stampa.temperatura") {
+        p.temperature = v.clamp(-1.0, 1.0);
+    }
+    p.invert = setting(&map, "stampa.inverti") == Some("1");
     p.color_mode = match setting(&map, "stampa.colori") {
         Some("colori") => print::ColorMode::Color,
         Some("bianconero") => print::ColorMode::Gray,

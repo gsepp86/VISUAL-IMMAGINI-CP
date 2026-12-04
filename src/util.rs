@@ -307,6 +307,59 @@ pub fn tone_lut(brightness: f32, contrast: f32) -> [u8; 256] {
     lut
 }
 
+/// Regolazione dei colori della stampa: saturazione e temperatura (-1..1) e inversione.
+/// Il chiaro/scuro e il contrasto restano in `tone_lut`, che si applica prima.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct ColorAdjust {
+    pub saturation: f32,
+    pub warmth: f32,
+    pub invert: bool,
+}
+
+impl ColorAdjust {
+    /// Vero se la regolazione non cambia niente: si può saltare il ciclo sui pixel.
+    pub fn is_identity(&self) -> bool {
+        self.saturation == 0.0 && self.warmth == 0.0 && !self.invert
+    }
+
+    /// Applica saturazione, temperatura e inversione a un colore RGB.
+    pub fn apply(&self, rgb: [u8; 3]) -> [u8; 3] {
+        if self.is_identity() {
+            return rgb;
+        }
+        let mut c = [rgb[0] as f32, rgb[1] as f32, rgb[2] as f32];
+        // temperatura: più caldo = più rosso e meno blu
+        let warm = self.warmth.clamp(-1.0, 1.0) * 0.3;
+        if warm != 0.0 {
+            c[0] *= 1.0 + warm;
+            c[2] *= (1.0 - warm).max(0.0);
+        }
+        // saturazione: 0 = com'è, -1 = grigio, 1 = colori molto più vivi
+        let s = 1.0 + self.saturation.clamp(-1.0, 1.0);
+        if s != 1.0 {
+            let y = c[0] * 0.299 + c[1] * 0.587 + c[2] * 0.114;
+            for v in &mut c {
+                *v = y + (*v - y) * s;
+            }
+        }
+        let mut out = [0u8; 3];
+        for (o, v) in out.iter_mut().zip(c) {
+            let v = v.round().clamp(0.0, 255.0) as u8;
+            *o = if self.invert { 255 - v } else { v };
+        }
+        out
+    }
+
+    /// Livello di grigio (stampa in bianco e nero): la saturazione non ha effetto, l'inversione sì.
+    pub fn apply_gray(&self, y: u8) -> u8 {
+        if self.invert {
+            255 - y
+        } else {
+            y
+        }
+    }
+}
+
 /// Riquadro della foto dentro una cella, alla dimensione reale `tw` x `th` (stessa unità della cella).
 /// Il lato lungo della foto va sul lato lungo del formato; se la cella è più piccola la foto
 /// si riduce in proporzione (mai deformata).
@@ -493,6 +546,27 @@ mod tests {
         }
         assert!(tone_lut(1.0, 0.0)[0] == 255);
         assert!(tone_lut(-1.0, 0.0)[255] == 0);
+    }
+
+    #[test]
+    fn color_adjust_works_for_color_and_gray() {
+        // senza regolazioni il colore non cambia
+        let id = ColorAdjust::default();
+        assert!(id.is_identity());
+        assert_eq!(id.apply([12, 200, 90]), [12, 200, 90]);
+        assert_eq!(id.apply_gray(200), 200);
+        // inversione: negativo del colore e del grigio
+        let inv = ColorAdjust { invert: true, ..Default::default() };
+        assert_eq!(inv.apply([0, 255, 100]), [255, 0, 155]);
+        assert_eq!(inv.apply_gray(20), 235);
+        // saturazione al minimo: grigio (stessa luminanza sui tre canali)
+        let gray = ColorAdjust { saturation: -1.0, ..Default::default() };
+        let [r, g, b] = gray.apply([200, 100, 50]);
+        assert!(r == g && g == b, "{r} {g} {b}");
+        // temperatura: il caldo alza il rosso e abbassa il blu
+        let warm = ColorAdjust { warmth: 1.0, ..Default::default() };
+        let [r, _, b] = warm.apply([128, 128, 128]);
+        assert!(r > 128 && b < 128, "{r} {b}");
     }
 
     #[test]

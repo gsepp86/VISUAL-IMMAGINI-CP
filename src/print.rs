@@ -44,6 +44,10 @@ pub struct Job {
     pub photo_mm: Option<(f32, f32)>,
     /// (chiaro/scuro, contrasto), entrambi -1..1
     pub tone: (f32, f32),
+    /// (saturazione, temperatura colore), entrambi -1..1: contano solo con stampa a colori o automatica
+    pub color: (f32, f32),
+    /// inverte i colori (negativo), vale anche per il bianco e nero
+    pub invert: bool,
     /// numero di copie di ogni foglio (minimo 1)
     pub copies: u32,
     /// colori, bianco e nero (scala di grigi) o automatico
@@ -209,6 +213,8 @@ fn run_pdf_inner(
                     photo_px,
                     job.tone,
                     job.color_mode,
+                    job.color,
+                    job.invert,
                     job.image_place,
                 )?;
                 pdf.add_page(&sheet).map_err(fail)?;
@@ -243,10 +249,12 @@ fn run_pdf_poster(
     let (turn, place) = util::place_photo(util::RectI { x: 0, y: 0, w: wt, h: ht }, img.width(), img.height(), None);
     let img = if turn { img.rotate90() } else { img };
     let mut img = img.resize_exact(place.w as u32, place.h as u32, FilterType::Lanczos3).to_rgb8();
-    if want_gray(job.color_mode, &img) {
+    let gray = want_gray(job.color_mode, &img);
+    if gray {
         make_gray(&mut img);
     }
     let lut = util::tone_lut(job.tone.0, job.tone.1);
+    let adj = util::ColorAdjust { saturation: job.color.0, warmth: job.color.1, invert: job.invert };
     let copies = job.copies.max(1);
     let total = (cols * rows) as usize * copies as usize;
     let mut done = 0usize;
@@ -256,7 +264,7 @@ fn run_pdf_poster(
                 if cancel.load(Ordering::Relaxed) {
                     return Ok(false);
                 }
-                let sheet = poster_tile(&img, place, col * cw, row * ch, cw, ch, &lut);
+                let sheet = poster_tile(&img, place, col * cw, row * ch, cw, ch, &lut, adj, gray);
                 pdf.add_page(&sheet).map_err(|e| {
                     crate::i18n::fill(crate::i18n::t("Impossibile creare il PDF: {}"), &[e.to_string()])
                 })?;
@@ -320,7 +328,7 @@ fn run_inner(job: &Job, cancel: &AtomicBool, tx: &Sender<Msg>, notify: &dyn Fn()
             dc.abort_doc();
             return Ok(false);
         }
-        let sheet = match compose_sheet(chunk, cw, ch, per_page, job.orientation, margin, gap, photo_px, job.tone, job.color_mode, job.image_place) {
+        let sheet = match compose_sheet(chunk, cw, ch, per_page, job.orientation, margin, gap, photo_px, job.tone, job.color_mode, job.color, job.invert, job.image_place) {
             Ok(s) => s,
             Err(e) => {
                 dc.abort_doc();
@@ -368,10 +376,12 @@ fn run_poster(
     let (turn, place) = util::place_photo(util::RectI { x: 0, y: 0, w: wt, h: ht }, img.width(), img.height(), None);
     let img = if turn { img.rotate90() } else { img };
     let mut img = img.resize_exact(place.w as u32, place.h as u32, FilterType::Lanczos3).to_rgb8();
-    if want_gray(job.color_mode, &img) {
+    let gray = want_gray(job.color_mode, &img);
+    if gray {
         make_gray(&mut img);
     }
     let lut = util::tone_lut(job.tone.0, job.tone.1);
+    let adj = util::ColorAdjust { saturation: job.color.0, warmth: job.color.1, invert: job.invert };
     let copies = job.copies.max(1);
     let total = (cols * rows) as usize * copies as usize;
     dc.start_doc("Visualizzatore Immagini CP")?;
@@ -383,7 +393,7 @@ fn run_poster(
                     dc.abort_doc();
                     return Ok(false);
                 }
-                let sheet = poster_tile(&img, place, col * cw, row * ch, cw, ch, &lut);
+                let sheet = poster_tile(&img, place, col * cw, row * ch, cw, ch, &lut, adj, gray);
                 let page_result = (|| -> Result<(), String> {
                     dc.start_page()?;
                     dc.draw_rgb(sheet.width() as i32, sheet.height() as i32, sheet.as_raw(), pw, ph)?;
@@ -405,7 +415,18 @@ fn run_poster(
 
 /// Parte del poster che cade in un foglio. `place` è la foto nel poster, (tx, ty) l'angolo del foglio.
 #[cfg_attr(not(windows), allow(dead_code))]
-fn poster_tile(img: &RgbImage, place: util::RectI, tx: i32, ty: i32, cw: i32, ch: i32, lut: &[u8; 256]) -> RgbImage {
+#[allow(clippy::too_many_arguments)]
+fn poster_tile(
+    img: &RgbImage,
+    place: util::RectI,
+    tx: i32,
+    ty: i32,
+    cw: i32,
+    ch: i32,
+    lut: &[u8; 256],
+    adj: util::ColorAdjust,
+    gray: bool,
+) -> RgbImage {
     let mut out = RgbImage::from_pixel(cw as u32, ch as u32, Rgb([255, 255, 255]));
     let x0 = place.x.max(tx);
     let y0 = place.y.max(ty);
@@ -416,7 +437,14 @@ fn poster_tile(img: &RgbImage, place: util::RectI, tx: i32, ty: i32, cw: i32, ch
     }
     let mut part = imageops::crop_imm(img, (x0 - place.x) as u32, (y0 - place.y) as u32, (x1 - x0) as u32, (y1 - y0) as u32).to_image();
     for px in part.pixels_mut() {
-        px.0 = [lut[px.0[0] as usize], lut[px.0[1] as usize], lut[px.0[2] as usize]];
+        let [r, g, b] = px.0;
+        let (r, g, b) = (lut[r as usize], lut[g as usize], lut[b as usize]);
+        px.0 = if gray {
+            let y = adj.apply_gray(luma(r, g, b));
+            [y, y, y]
+        } else {
+            adj.apply([r, g, b])
+        };
     }
     imageops::overlay(&mut out, &part, (x0 - tx) as i64, (y0 - ty) as i64);
     out
@@ -425,6 +453,7 @@ fn poster_tile(img: &RgbImage, place: util::RectI, tx: i32, ty: i32, cw: i32, ch
 /// Compone una pagina intera (RGB) di dimensioni esatte `cw` x `ch`.
 /// Le celle senza immagine (ultima pagina o file illeggibili) restano bianche.
 #[cfg_attr(not(windows), allow(dead_code))]
+#[allow(clippy::too_many_arguments)]
 pub fn compose_sheet(
     chunk: &[Item],
     cw: i32,
@@ -436,6 +465,8 @@ pub fn compose_sheet(
     photo_px: Option<(f32, f32)>,
     tone: (f32, f32),
     color_mode: ColorMode,
+    color: (f32, f32),
+    invert: bool,
     image_place: Option<(f32, f32, f32)>,
 ) -> Result<RgbImage, String> {
     // lato massimo utile: non serve decodificare più della pagina intera
@@ -468,6 +499,7 @@ pub fn compose_sheet(
     // celle già nell'orientamento della stampante: stessa geometria dell'anteprima
     let cells = util::page_cells(cw, ch, per_page, landscape, margin, gap);
     let lut = util::tone_lut(tone.0, tone.1);
+    let adj = util::ColorAdjust { saturation: color.0, warmth: color.1, invert };
     let mut sheet = RgbaImage::from_pixel(cw as u32, ch as u32, image::Rgba([255, 255, 255, 255]));
     for (i, (img, cell)) in decoded.into_iter().zip(cells.iter()).enumerate() {
         if let Ok(img) = img {
@@ -492,9 +524,10 @@ pub fn compose_sheet(
                 let [r, g, b, a] = px.0;
                 let (r, g, b) = (lut[r as usize], lut[g as usize], lut[b as usize]);
                 px.0 = if gray {
-                    let y = luma(r, g, b);
+                    let y = adj.apply_gray(luma(r, g, b));
                     [y, y, y, a]
                 } else {
+                    let [r, g, b] = adj.apply([r, g, b]);
                     [r, g, b, a]
                 };
             }
