@@ -210,6 +210,12 @@ pub fn t(it: &'static str) -> &'static str {
         "Contrasto" => "Contrast",
         "Saturazione" => "Saturation",
         "Temperatura colore" => "Color temperature",
+        "Rosso" => "Red",
+        "Verde" => "Green",
+        "Blu" => "Blue",
+        "Rosso, verde e blu: correzione dei singoli canali, 0 = com'è" => {
+            "Red, green and blue: per-channel correction, 0 = unchanged"
+        }
         "Inverti colori" => "Invert colors",
         "I colori si regolano con stampa a colori o automatica" => "Colors are adjusted with color or automatic printing",
         "Stampa il negativo: vale anche per il bianco e nero" => "Prints the negative: works in black and white too",

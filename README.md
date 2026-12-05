@@ -24,7 +24,7 @@ In questa nuova build è stato aggiunto il supporto in inglese (attualmente supp
 - **Colori di stampa**: colori, bianco e nero (scala di grigi) o automatico (grigio solo per le foto già in grigio), anche nell'anteprima; la scelta parte sempre dal colore predefinito del driver della stampante selezionata
 - **Impostazioni**: lingua italiana o inglese, tema chiaro/scuro (con bordi e sfondi studiati per il contrasto in entrambi i temi) e stampante da proporre all'apertura della stampa (predefinita di Windows, ultima utilizzata o una stampante specifica)
 - **Finestra di stampa spostabile**: si trascina dalla barra del titolo e resta dove la si lascia
-- **Regolazione foto**: chiaro/scuro, contrasto, saturazione e temperatura colore (regolazione dei colori con stampa a colori o automatica) e tasto **Inverti colori** (negativo) valido anche per il bianco e nero; tutto in anteprima, nella stampa e nel PDF, e un pulsante rimette tutto a zero
+- **Regolazione foto**: chiaro/scuro, contrasto, saturazione, temperatura colore e correzione dei singoli canali **RGB** (così le dominanti si correggono senza dipendere dal driver della stampante), più il tasto **Inverti colori** (negativo) valido anche per il bianco e nero; tutto in anteprima, nella stampa e nel PDF, e un pulsante rimette tutto a zero
 - **Preferenze e driver della stampante**: apre le impostazioni del driver per modifiche avanzate
 - **Formato foto**: adatta alla pagina, oppure 10×15 cm o 13×18 cm stampate in proporzione (se il foglio è più piccolo la foto si riduce senza deformarsi)
 - **Menu destro in Esplora risorse**: seleziona una o più foto → "Stampa con Visualizzatore Immagini CP" apre le foto nelle schede e la finestra di stampa

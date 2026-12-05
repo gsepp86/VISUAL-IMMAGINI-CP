@@ -307,27 +307,41 @@ pub fn tone_lut(brightness: f32, contrast: f32) -> [u8; 256] {
     lut
 }
 
-/// Regolazione dei colori della stampa: saturazione e temperatura (-1..1) e inversione.
+/// Regolazione dei colori della stampa: saturazione e temperatura (-1..1), guadagno dei
+/// singoli canali rosso/verde/blu (-1..1) e inversione.
 /// Il chiaro/scuro e il contrasto restano in `tone_lut`, che si applica prima.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct ColorAdjust {
     pub saturation: f32,
     pub warmth: f32,
+    /// guadagno dei canali: 0 = com'è, -1 = canale spento, 1 = canale raddoppiato
+    pub red: f32,
+    pub green: f32,
+    pub blue: f32,
     pub invert: bool,
 }
 
 impl ColorAdjust {
     /// Vero se la regolazione non cambia niente: si può saltare il ciclo sui pixel.
     pub fn is_identity(&self) -> bool {
-        self.saturation == 0.0 && self.warmth == 0.0 && !self.invert
+        self.saturation == 0.0
+            && self.warmth == 0.0
+            && self.red == 0.0
+            && self.green == 0.0
+            && self.blue == 0.0
+            && !self.invert
     }
 
-    /// Applica saturazione, temperatura e inversione a un colore RGB.
+    /// Applica canali, temperatura, saturazione e inversione a un colore RGB.
     pub fn apply(&self, rgb: [u8; 3]) -> [u8; 3] {
         if self.is_identity() {
             return rgb;
         }
         let mut c = [rgb[0] as f32, rgb[1] as f32, rgb[2] as f32];
+        // guadagni dei singoli canali: correggono le dominanti di colore
+        for (v, g) in c.iter_mut().zip([self.red, self.green, self.blue]) {
+            *v *= 1.0 + g.clamp(-1.0, 1.0);
+        }
         // temperatura: più caldo = più rosso e meno blu
         let warm = self.warmth.clamp(-1.0, 1.0) * 0.3;
         if warm != 0.0 {
@@ -567,6 +581,9 @@ mod tests {
         let warm = ColorAdjust { warmth: 1.0, ..Default::default() };
         let [r, _, b] = warm.apply([128, 128, 128]);
         assert!(r > 128 && b < 128, "{r} {b}");
+        // canali: il rosso a +1 raddoppia, il blu a -1 si spegne
+        let canali = ColorAdjust { red: 1.0, blue: -1.0, ..Default::default() };
+        assert_eq!(canali.apply([100, 100, 100]), [200, 100, 0]);
     }
 
     #[test]

@@ -48,6 +48,8 @@ pub struct Job {
     pub color: (f32, f32),
     /// inverte i colori (negativo), vale anche per il bianco e nero
     pub invert: bool,
+    /// correzione dei singoli canali (rosso, verde, blu), -1..1: solo con stampa a colori o automatica
+    pub rgb: (f32, f32, f32),
     /// numero di copie di ogni foglio (minimo 1)
     pub copies: u32,
     /// colori, bianco e nero (scala di grigi) o automatico
@@ -214,6 +216,7 @@ fn run_pdf_inner(
                     job.tone,
                     job.color_mode,
                     job.color,
+                    job.rgb,
                     job.invert,
                     job.image_place,
                 )?;
@@ -254,7 +257,14 @@ fn run_pdf_poster(
         make_gray(&mut img);
     }
     let lut = util::tone_lut(job.tone.0, job.tone.1);
-    let adj = util::ColorAdjust { saturation: job.color.0, warmth: job.color.1, invert: job.invert };
+    let adj = util::ColorAdjust {
+        saturation: job.color.0,
+        warmth: job.color.1,
+        red: job.rgb.0,
+        green: job.rgb.1,
+        blue: job.rgb.2,
+        invert: job.invert,
+    };
     let copies = job.copies.max(1);
     let total = (cols * rows) as usize * copies as usize;
     let mut done = 0usize;
@@ -328,7 +338,7 @@ fn run_inner(job: &Job, cancel: &AtomicBool, tx: &Sender<Msg>, notify: &dyn Fn()
             dc.abort_doc();
             return Ok(false);
         }
-        let sheet = match compose_sheet(chunk, cw, ch, per_page, job.orientation, margin, gap, photo_px, job.tone, job.color_mode, job.color, job.invert, job.image_place) {
+        let sheet = match compose_sheet(chunk, cw, ch, per_page, job.orientation, margin, gap, photo_px, job.tone, job.color_mode, job.color, job.rgb, job.invert, job.image_place) {
             Ok(s) => s,
             Err(e) => {
                 dc.abort_doc();
@@ -381,7 +391,14 @@ fn run_poster(
         make_gray(&mut img);
     }
     let lut = util::tone_lut(job.tone.0, job.tone.1);
-    let adj = util::ColorAdjust { saturation: job.color.0, warmth: job.color.1, invert: job.invert };
+    let adj = util::ColorAdjust {
+        saturation: job.color.0,
+        warmth: job.color.1,
+        red: job.rgb.0,
+        green: job.rgb.1,
+        blue: job.rgb.2,
+        invert: job.invert,
+    };
     let copies = job.copies.max(1);
     let total = (cols * rows) as usize * copies as usize;
     dc.start_doc("Visualizzatore Immagini CP")?;
@@ -466,6 +483,7 @@ pub fn compose_sheet(
     tone: (f32, f32),
     color_mode: ColorMode,
     color: (f32, f32),
+    rgb: (f32, f32, f32),
     invert: bool,
     image_place: Option<(f32, f32, f32)>,
 ) -> Result<RgbImage, String> {
@@ -499,7 +517,7 @@ pub fn compose_sheet(
     // celle già nell'orientamento della stampante: stessa geometria dell'anteprima
     let cells = util::page_cells(cw, ch, per_page, landscape, margin, gap);
     let lut = util::tone_lut(tone.0, tone.1);
-    let adj = util::ColorAdjust { saturation: color.0, warmth: color.1, invert };
+    let adj = util::ColorAdjust { saturation: color.0, warmth: color.1, red: rgb.0, green: rgb.1, blue: rgb.2, invert };
     let mut sheet = RgbaImage::from_pixel(cw as u32, ch as u32, image::Rgba([255, 255, 255, 255]));
     for (i, (img, cell)) in decoded.into_iter().zip(cells.iter()).enumerate() {
         if let Ok(img) = img {

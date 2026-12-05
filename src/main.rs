@@ -135,6 +135,9 @@ struct PrintLook {
     contrast: f32,
     saturation: f32,
     temperature: f32,
+    red: f32,
+    green: f32,
+    blue: f32,
     invert: bool,
     color_mode: print::ColorMode,
 }
@@ -161,6 +164,10 @@ struct PrintUi {
     /// saturazione e temperatura colore (-1..1): contano solo con stampa a colori o automatica
     saturation: f32,
     temperature: f32,
+    /// correzione dei singoli canali RGB (-1..1): 0 = com'è, -1 = canale spento
+    red: f32,
+    green: f32,
+    blue: f32,
     /// stampa il negativo, vale anche per il bianco e nero
     invert: bool,
     /// colori, bianco e nero (scala di grigi) o automatico
@@ -236,6 +243,9 @@ impl PrintUi {
             contrast: 0.0,
             saturation: 0.0,
             temperature: 0.0,
+            red: 0.0,
+            green: 0.0,
+            blue: 0.0,
             invert: false,
             color_mode: print::ColorMode::Auto,
             tone_applied: None,
@@ -810,6 +820,9 @@ impl App {
             contrast: self.print.contrast,
             saturation: self.print.saturation,
             temperature: self.print.temperature,
+            red: self.print.red,
+            green: self.print.green,
+            blue: self.print.blue,
             invert: self.print.invert,
             color_mode: self.print.color_mode,
         };
@@ -818,7 +831,14 @@ impl App {
             self.print_tex.clear();
         }
         let lut = util::tone_lut(want.brightness, want.contrast);
-        let adj = util::ColorAdjust { saturation: want.saturation, warmth: want.temperature, invert: want.invert };
+        let adj = util::ColorAdjust {
+            saturation: want.saturation,
+            warmth: want.temperature,
+            red: want.red,
+            green: want.green,
+            blue: want.blue,
+            invert: want.invert,
+        };
         for (path, _, _) in self.first_sheet_items() {
             if self.print_tex.contains_key(&path) {
                 continue;
@@ -1998,6 +2018,7 @@ impl App {
             photo_mm: self.print.photo.mm(self.print.custom_cm),
             tone: (self.print.brightness, self.print.contrast),
             color: (self.print.saturation, self.print.temperature),
+            rgb: (self.print.red, self.print.green, self.print.blue),
             invert: self.print.invert,
             copies,
             color_mode: self.print.color_mode,
@@ -2364,6 +2385,17 @@ fn print_contents_ui(
                     ui.add_enabled_ui(colori, |ui| {
                         ui.add(egui::Slider::new(&mut p.saturation, -1.0..=1.0).text(i18n::t("Saturazione")));
                         ui.add(egui::Slider::new(&mut p.temperature, -1.0..=1.0).text(i18n::t("Temperatura colore")));
+                        // correzione dei singoli canali: scavalca la gestione colori del driver
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(egui::RichText::new(i18n::t("Rosso")).color(Color32::from_rgb(219, 78, 78)).size(13.0));
+                            ui.add(egui::DragValue::new(&mut p.red).range(-1.0..=1.0).speed(0.01).fixed_decimals(2));
+                            ui.label(egui::RichText::new(i18n::t("Verde")).color(Color32::from_rgb(78, 168, 96)).size(13.0));
+                            ui.add(egui::DragValue::new(&mut p.green).range(-1.0..=1.0).speed(0.01).fixed_decimals(2));
+                            ui.label(egui::RichText::new(i18n::t("Blu")).color(Color32::from_rgb(86, 132, 224)).size(13.0));
+                            ui.add(egui::DragValue::new(&mut p.blue).range(-1.0..=1.0).speed(0.01).fixed_decimals(2));
+                        })
+                        .response
+                        .on_hover_text(i18n::t("Rosso, verde e blu: correzione dei singoli canali, 0 = com'è"));
                     })
                     .response
                     .on_hover_text(i18n::t("I colori si regolano con stampa a colori o automatica"));
@@ -2375,6 +2407,9 @@ fn print_contents_ui(
                             p.contrast = 0.0;
                             p.saturation = 0.0;
                             p.temperature = 0.0;
+                            p.red = 0.0;
+                            p.green = 0.0;
+                            p.blue = 0.0;
                             p.invert = false;
                         }
                     });
@@ -2718,10 +2753,10 @@ fn shrink(ci: &egui::ColorImage, max: usize) -> egui::ColorImage {
 /// Dimensioni della finestra di stampa: il contenuto (anteprima + controlli + pulsanti)
 /// deve starci dentro senza scorrimento.
 const PRINT_W: f32 = 918.0;
-/// (comprende i comandi di regolazione dei colori e dell'inversione sotto chiaro/scuro)
-const PRINT_H: f32 = 620.0;
+/// (comprende i comandi di regolazione dei colori, dei canali RGB e dell'inversione)
+const PRINT_H: f32 = 660.0;
 const PRINT_MIN_W: f32 = 912.0;
-const PRINT_MIN_H: f32 = 618.0;
+const PRINT_MIN_H: f32 = 658.0;
 /// larghezza minima complessiva delle due colonne delle impostazioni
 const PRINT_COLS_MIN_W: f32 = 520.0;
 /// spazio riservato fra le due colonne, l'anteprima e i bordi della finestra
@@ -2873,6 +2908,9 @@ fn print_prefs(p: &PrintUi) -> Vec<(&'static str, String)> {
         ("stampa.contrasto", p.contrast.to_string()),
         ("stampa.saturazione", p.saturation.to_string()),
         ("stampa.temperatura", p.temperature.to_string()),
+        ("stampa.rosso", p.red.to_string()),
+        ("stampa.verde", p.green.to_string()),
+        ("stampa.blu", p.blue.to_string()),
         ("stampa.inverti", if p.invert { "1" } else { "0" }.to_string()),
         ("stampa.colori", colori.to_string()),
         ("stampa.rotazione", p.img_turn.to_string()),
@@ -2960,6 +2998,15 @@ fn load_print_prefs(p: &mut PrintUi) {
     }
     if let Some(v) = num("stampa.temperatura") {
         p.temperature = v.clamp(-1.0, 1.0);
+    }
+    if let Some(v) = num("stampa.rosso") {
+        p.red = v.clamp(-1.0, 1.0);
+    }
+    if let Some(v) = num("stampa.verde") {
+        p.green = v.clamp(-1.0, 1.0);
+    }
+    if let Some(v) = num("stampa.blu") {
+        p.blue = v.clamp(-1.0, 1.0);
     }
     p.invert = setting(&map, "stampa.inverti") == Some("1");
     p.color_mode = match setting(&map, "stampa.colori") {
