@@ -26,6 +26,16 @@ pub enum ColorMode {
     Gray,
 }
 
+/// Fronte-retro: spento (solo fronte), rilegato sul lato lungo (orizzontale, come un libro)
+/// o sul lato corto (verticale, come un calendario). Lo esegue il driver della stampante,
+/// che lo dichiara nella DEVMODE con `dmDuplex`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Duplex {
+    Off,
+    LongEdge,
+    ShortEdge,
+}
+
 /// (file, rotazione in quarti di giro orari, ritaglio normalizzato [x0, y0, x1, y1] se presente)
 pub type Item = (PathBuf, u8, Option<[f32; 4]>);
 
@@ -54,6 +64,8 @@ pub struct Job {
     pub copies: u32,
     /// colori, bianco e nero (scala di grigi) o automatico
     pub color_mode: ColorMode,
+    /// fronte-retro: spento, lato lungo (orizzontale) o lato corto (verticale)
+    pub duplex: Duplex,
     /// formato del foglio in mm (larghezza, altezza): usato per creare il PDF
     pub page_mm: (f32, f32),
     /// posizionamento manuale dell'immagine: Some((offset_x_mm, offset_y_mm, zoom)) per una sola foto per pagina; None = automatico
@@ -184,6 +196,8 @@ fn run_pdf_inner(
     let fail = |e: std::io::Error| crate::i18n::fill(crate::i18n::t("Impossibile creare il PDF: {}"), &[e.to_string()]);
 
     let mut pdf = crate::pdf::PdfBuilder::create(dest, job.page_mm).map_err(fail)?;
+    // il fronte-retro resta nel PDF: chi lo stampa lo propone come lo si è scelto qui
+    pdf.set_duplex(job.duplex);
     if let Some((cols, rows)) = job.poster {
         if !run_pdf_poster(job, cols, rows, (cw, ch), &mut pdf, cancel, tx, notify)? {
             drop(pdf);
@@ -305,7 +319,7 @@ fn run_inner(job: &Job, cancel: &AtomicBool, tx: &Sender<Msg>, notify: &dyn Fn()
         ColorMode::Gray => Some(false),
         ColorMode::Auto => None,
     };
-    let dc = PrinterDc::open_with(&job.printer, forced, driver_color)?;
+    let dc = PrinterDc::open_with(&job.printer, forced, driver_color, Some(job.duplex))?;
     let (pw, ph) = dc.page_px();
     let (dpi_x, _dpi_y) = dc.dpi();
     if pw <= 0 || ph <= 0 || dpi_x <= 0 {

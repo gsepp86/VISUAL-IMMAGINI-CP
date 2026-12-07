@@ -19,6 +19,7 @@ In questa nuova build è stato aggiunto il supporto in inglese (attualmente supp
 - **PDF dalla finestra di stampa**: "Salva come PDF…" crea un PDF con le stesse pagine che andrebbero alla stampante (foto, ritaglio, rotazione, margini, formato, poster e regolazione chiaro/scuro e contrasto), a 300 dpi. Non serve una stampante.
 - **Anteprima dinamica** dei file successivi nella striscia in basso (si può nascondere da Vista)
 - **Stampa N-in-1**: 1, 2, 4, 6, 8, 9, 12, 16 immagini per pagina, orientamento, margini, spazio tra le foto
+- **Fronte-retro**: stampa su entrambi i lati del foglio, rilegato sul lato lungo (orizzontale, come un libro) o sul lato corto (verticale, come un calendario)
 - **Ritaglio libero** (tasto C o icona della barra): trascina angoli, lati o l'interno; Invio applica, Esc annulla. Il ritaglio entra nella stampa.
 - **Orientamento automatico**: per ogni foto sceglie il verso migliore, e il foglio si orienta da solo
 - **Colori di stampa**: colori, bianco e nero (scala di grigi) o automatico (grigio solo per le foto già in grigio), anche nell'anteprima; la scelta parte sempre dal colore predefinito del driver della stampante selezionata

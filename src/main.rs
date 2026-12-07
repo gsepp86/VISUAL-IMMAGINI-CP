@@ -172,6 +172,8 @@ struct PrintUi {
     invert: bool,
     /// colori, bianco e nero (scala di grigi) o automatico
     color_mode: print::ColorMode,
+    /// fronte-retro: spento, lato lungo (orizzontale) o lato corto (verticale)
+    duplex: print::Duplex,
     /// numero di copie da stampare
     copies: u32,
     /// valori con cui sono state preparate le anteprime
@@ -248,6 +250,7 @@ impl PrintUi {
             blue: 0.0,
             invert: false,
             color_mode: print::ColorMode::Auto,
+            duplex: print::Duplex::Off,
             tone_applied: None,
             repeat: 1,
             custom_cm: (10.0, 15.0),
@@ -2022,6 +2025,7 @@ impl App {
             invert: self.print.invert,
             copies,
             color_mode: self.print.color_mode,
+            duplex: self.print.duplex,
             page_mm: self.print.page_mm,
             image_place: if self.print.manual_place && !self.print.poster && self.print.per_page == 1 && self.print.repeat <= 1 {
                 Some((self.print.img_offset_mm.0, self.print.img_offset_mm.1, self.print.img_zoom))
@@ -2301,6 +2305,16 @@ fn print_contents_ui(
                         ui.selectable_value(&mut p.orientation, print::Orientation::Portrait, i18n::t("Verticale"));
                         ui.selectable_value(&mut p.orientation, print::Orientation::Landscape, i18n::t("Orizzontale"));
                     });
+                    ui.add_space(4.0);
+                    ui.label(egui::RichText::new(i18n::t("Fronte-retro")).strong());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.selectable_value(&mut p.duplex, print::Duplex::Off, i18n::t("No"))
+                            .on_hover_text(i18n::t("Stampa solo sul fronte del foglio"));
+                        ui.selectable_value(&mut p.duplex, print::Duplex::LongEdge, i18n::t("Orizzontale (lato lungo)"))
+                            .on_hover_text(i18n::t("Il retro si legge capovolgendo il foglio sul lato lungo, come un libro"));
+                        ui.selectable_value(&mut p.duplex, print::Duplex::ShortEdge, i18n::t("Verticale (lato corto)"))
+                            .on_hover_text(i18n::t("Il retro si legge capovolgendo il foglio sul lato corto, come un calendario"));
+                    });
                 });
 
                 ui.add_space(8.0);
@@ -2511,6 +2525,13 @@ fn print_contents_ui(
             };
             let testo = if p.poster {
                 i18n::fill(i18n::t("Poster: {} fogli"), &[pages.to_string()])
+            } else if p.duplex != print::Duplex::Off {
+                // fronte-retro: due pagine per foglio
+                let fogli = (pages + 1) / 2;
+                i18n::fill(
+                    i18n::t("{} immagini → {} pagine, {} fogli in fronte-retro"),
+                    &[count.to_string(), pages.to_string(), fogli.to_string()],
+                )
             } else {
                 i18n::fill(i18n::t("{} immagini → {} pagine"), &[count.to_string(), pages.to_string()])
             };
@@ -2893,6 +2914,11 @@ fn print_prefs(p: &PrintUi) -> Vec<(&'static str, String)> {
         print::ColorMode::Color => "colori",
         print::ColorMode::Gray => "bianconero",
     };
+    let fronte_retro = match p.duplex {
+        print::Duplex::Off => "no",
+        print::Duplex::LongEdge => "orizzontale",
+        print::Duplex::ShortEdge => "verticale",
+    };
     vec![
         ("stampa.perpagina", p.per_page.to_string()),
         ("stampa.ripeti", p.repeat.to_string()),
@@ -2913,6 +2939,7 @@ fn print_prefs(p: &PrintUi) -> Vec<(&'static str, String)> {
         ("stampa.blu", p.blue.to_string()),
         ("stampa.inverti", if p.invert { "1" } else { "0" }.to_string()),
         ("stampa.colori", colori.to_string()),
+        ("stampa.fronteretro", fronte_retro.to_string()),
         ("stampa.rotazione", p.img_turn.to_string()),
     ]
 }
@@ -3013,6 +3040,11 @@ fn load_print_prefs(p: &mut PrintUi) {
         Some("colori") => print::ColorMode::Color,
         Some("bianconero") => print::ColorMode::Gray,
         _ => print::ColorMode::Auto,
+    };
+    p.duplex = match setting(&map, "stampa.fronteretro") {
+        Some("orizzontale") => print::Duplex::LongEdge,
+        Some("verticale") => print::Duplex::ShortEdge,
+        _ => print::Duplex::Off,
     };
     if let Some(v) = setting(&map, "stampa.rotazione").and_then(|v| v.parse::<u8>().ok()) {
         p.img_turn = v % 4;

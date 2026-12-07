@@ -144,6 +144,19 @@ pub fn t(it: &'static str) -> &'static str {
         "Automatico (miglior verso)" => "Automatic (best direction)",
         "Verticale" => "Portrait",
         "Orizzontale" => "Landscape",
+        "Fronte-retro" => "Double-sided",
+        "Stampa solo sul fronte del foglio" => "Prints on the front of the sheet only",
+        "Orizzontale (lato lungo)" => "Horizontal (long edge)",
+        "Verticale (lato corto)" => "Vertical (short edge)",
+        "Il retro si legge capovolgendo il foglio sul lato lungo, come un libro" => {
+            "The back reads when the sheet is flipped on its long edge, like a book"
+        }
+        "Il retro si legge capovolgendo il foglio sul lato corto, come un calendario" => {
+            "The back reads when the sheet is flipped on its short edge, like a calendar"
+        }
+        "{} immagini → {} pagine, {} fogli in fronte-retro" => {
+            "{} images → {} pages, {} double-sided sheets"
+        }
         "Colori di stampa" => "Print colors",
         "Automatico" => "Automatic",
         "Colori" => "Color",
