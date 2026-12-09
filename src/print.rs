@@ -26,6 +26,16 @@ pub enum ColorMode {
     Gray,
 }
 
+/// Fronte-retro: spento (solo fronte), rilegato sul lato lungo (orizzontale, come un libro)
+/// o sul lato corto (verticale, come un calendario). Lo esegue il driver della stampante,
+/// che lo dichiara nella DEVMODE con `dmDuplex`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Duplex {
+    Off,
+    LongEdge,
+    ShortEdge,
+}
+
 /// (file, rotazione in quarti di giro orari, ritaglio normalizzato [x0, y0, x1, y1] se presente)
 pub type Item = (PathBuf, u8, Option<[f32; 4]>);
 
@@ -44,10 +54,18 @@ pub struct Job {
     pub photo_mm: Option<(f32, f32)>,
     /// (chiaro/scuro, contrasto), entrambi -1..1
     pub tone: (f32, f32),
+    /// (saturazione, temperatura colore), entrambi -1..1: contano solo con stampa a colori o automatica
+    pub color: (f32, f32),
+    /// inverte i colori (negativo), vale anche per il bianco e nero
+    pub invert: bool,
+    /// correzione dei singoli canali (rosso, verde, blu), -1..1: solo con stampa a colori o automatica
+    pub rgb: (f32, f32, f32),
     /// numero di copie di ogni foglio (minimo 1)
     pub copies: u32,
     /// colori, bianco e nero (scala di grigi) o automatico
     pub color_mode: ColorMode,
+    /// fronte-retro: spento, lato lungo (orizzontale) o lato corto (verticale)
+    pub duplex: Duplex,
     /// formato del foglio in mm (larghezza, altezza): usato per creare il PDF
     pub page_mm: (f32, f32),
     /// posizionamento manuale dell'immagine: Some((offset_x_mm, offset_y_mm, zoom)) per una sola foto per pagina; None = automatico
@@ -190,6 +208,8 @@ fn run_pdf_inner(
     let fail = |e: std::io::Error| crate::i18n::fill(crate::i18n::t("Impossibile creare il PDF: {}"), &[e.to_string()]);
 
     let mut pdf = crate::pdf::PdfBuilder::create(dest, page_mm).map_err(fail)?;
+    // il fronte-retro resta nel PDF: chi lo stampa lo propone come lo si è scelto qui
+    pdf.set_duplex(job.duplex);
     if let Some((cols, rows)) = job.poster {
         if !run_pdf_poster(job, cols, rows, (cw, ch), &mut pdf, cancel, tx, notify)? {
             drop(pdf);
@@ -221,6 +241,9 @@ fn run_pdf_inner(
                     photo_px,
                     job.tone,
                     job.color_mode,
+                    job.color,
+                    job.rgb,
+                    job.invert,
                     job.image_place,
                     px_per_mm,
                 )?;
@@ -256,10 +279,19 @@ fn run_pdf_poster(
     let (turn, place) = util::place_photo(util::RectI { x: 0, y: 0, w: wt, h: ht }, img.width(), img.height(), None);
     let img = if turn { img.rotate90() } else { img };
     let mut img = img.resize_exact(place.w as u32, place.h as u32, FilterType::Lanczos3).to_rgb8();
-    if want_gray(job.color_mode, &img) {
+    let gray = want_gray(job.color_mode, &img);
+    if gray {
         make_gray(&mut img);
     }
     let lut = util::tone_lut(job.tone.0, job.tone.1);
+    let adj = util::ColorAdjust {
+        saturation: job.color.0,
+        warmth: job.color.1,
+        red: job.rgb.0,
+        green: job.rgb.1,
+        blue: job.rgb.2,
+        invert: job.invert,
+    };
     let copies = job.copies.max(1);
     let total = (cols * rows) as usize * copies as usize;
     let mut done = 0usize;
@@ -269,7 +301,7 @@ fn run_pdf_poster(
                 if cancel.load(Ordering::Relaxed) {
                     return Ok(false);
                 }
-                let sheet = poster_tile(&img, place, col * cw, row * ch, cw, ch, &lut);
+                let sheet = poster_tile(&img, place, col * cw, row * ch, cw, ch, &lut, adj, gray);
                 pdf.add_page(&sheet).map_err(|e| {
                     crate::i18n::fill(crate::i18n::t("Impossibile creare il PDF: {}"), &[e.to_string()])
                 })?;
@@ -300,7 +332,7 @@ fn run_inner(job: &Job, cancel: &AtomicBool, tx: &Sender<Msg>, notify: &dyn Fn()
         ColorMode::Gray => Some(false),
         ColorMode::Auto => None,
     };
-    let dc = PrinterDc::open_with(&job.printer, forced, driver_color)?;
+    let dc = PrinterDc::open_with(&job.printer, forced, driver_color, Some(job.duplex))?;
     let (pw, ph) = dc.page_px();
     let (dpi_x, _dpi_y) = dc.dpi();
     if pw <= 0 || ph <= 0 || dpi_x <= 0 {
@@ -333,7 +365,7 @@ fn run_inner(job: &Job, cancel: &AtomicBool, tx: &Sender<Msg>, notify: &dyn Fn()
             dc.abort_doc();
             return Ok(false);
         }
-        let sheet = match compose_sheet(chunk, cw, ch, per_page, job.orientation, margin, gap, photo_px, job.tone, job.color_mode, job.image_place, px_per_mm) {
+        let sheet = match compose_sheet(chunk, cw, ch, per_page, job.orientation, margin, gap, photo_px, job.tone, job.color_mode, job.color, job.rgb, job.invert, job.image_place, px_per_mm) {
             Ok(s) => s,
             Err(e) => {
                 dc.abort_doc();
@@ -381,10 +413,19 @@ fn run_poster(
     let (turn, place) = util::place_photo(util::RectI { x: 0, y: 0, w: wt, h: ht }, img.width(), img.height(), None);
     let img = if turn { img.rotate90() } else { img };
     let mut img = img.resize_exact(place.w as u32, place.h as u32, FilterType::Lanczos3).to_rgb8();
-    if want_gray(job.color_mode, &img) {
+    let gray = want_gray(job.color_mode, &img);
+    if gray {
         make_gray(&mut img);
     }
     let lut = util::tone_lut(job.tone.0, job.tone.1);
+    let adj = util::ColorAdjust {
+        saturation: job.color.0,
+        warmth: job.color.1,
+        red: job.rgb.0,
+        green: job.rgb.1,
+        blue: job.rgb.2,
+        invert: job.invert,
+    };
     let copies = job.copies.max(1);
     let total = (cols * rows) as usize * copies as usize;
     dc.start_doc("Visualizzatore Immagini CP")?;
@@ -396,7 +437,7 @@ fn run_poster(
                     dc.abort_doc();
                     return Ok(false);
                 }
-                let sheet = poster_tile(&img, place, col * cw, row * ch, cw, ch, &lut);
+                let sheet = poster_tile(&img, place, col * cw, row * ch, cw, ch, &lut, adj, gray);
                 let page_result = (|| -> Result<(), String> {
                     dc.start_page()?;
                     dc.draw_rgb(sheet.width() as i32, sheet.height() as i32, sheet.as_raw(), pw, ph)?;
@@ -418,7 +459,18 @@ fn run_poster(
 
 /// Parte del poster che cade in un foglio. `place` è la foto nel poster, (tx, ty) l'angolo del foglio.
 #[cfg_attr(not(windows), allow(dead_code))]
-fn poster_tile(img: &RgbImage, place: util::RectI, tx: i32, ty: i32, cw: i32, ch: i32, lut: &[u8; 256]) -> RgbImage {
+#[allow(clippy::too_many_arguments)]
+fn poster_tile(
+    img: &RgbImage,
+    place: util::RectI,
+    tx: i32,
+    ty: i32,
+    cw: i32,
+    ch: i32,
+    lut: &[u8; 256],
+    adj: util::ColorAdjust,
+    gray: bool,
+) -> RgbImage {
     let mut out = RgbImage::from_pixel(cw as u32, ch as u32, Rgb([255, 255, 255]));
     let x0 = place.x.max(tx);
     let y0 = place.y.max(ty);
@@ -429,7 +481,14 @@ fn poster_tile(img: &RgbImage, place: util::RectI, tx: i32, ty: i32, cw: i32, ch
     }
     let mut part = imageops::crop_imm(img, (x0 - place.x) as u32, (y0 - place.y) as u32, (x1 - x0) as u32, (y1 - y0) as u32).to_image();
     for px in part.pixels_mut() {
-        px.0 = [lut[px.0[0] as usize], lut[px.0[1] as usize], lut[px.0[2] as usize]];
+        let [r, g, b] = px.0;
+        let (r, g, b) = (lut[r as usize], lut[g as usize], lut[b as usize]);
+        px.0 = if gray {
+            let y = adj.apply_gray(luma(r, g, b));
+            [y, y, y]
+        } else {
+            adj.apply([r, g, b])
+        };
     }
     imageops::overlay(&mut out, &part, (x0 - tx) as i64, (y0 - ty) as i64);
     out
@@ -438,6 +497,7 @@ fn poster_tile(img: &RgbImage, place: util::RectI, tx: i32, ty: i32, cw: i32, ch
 /// Compone una pagina intera (RGB) di dimensioni esatte `cw` x `ch`.
 /// Le celle senza immagine (ultima pagina o file illeggibili) restano bianche.
 #[cfg_attr(not(windows), allow(dead_code))]
+#[allow(clippy::too_many_arguments)]
 pub fn compose_sheet(
     chunk: &[Item],
     cw: i32,
@@ -449,6 +509,9 @@ pub fn compose_sheet(
     photo_px: Option<(f32, f32)>,
     tone: (f32, f32),
     color_mode: ColorMode,
+    color: (f32, f32),
+    rgb: (f32, f32, f32),
+    invert: bool,
     image_place: Option<(f32, f32, f32)>,
     px_per_mm: f32,
 ) -> Result<RgbImage, String> {
@@ -495,6 +558,7 @@ pub fn compose_sheet(
     // celle già nell'orientamento della stampante: stessa geometria dell'anteprima
     let cells = util::page_cells(cw, ch, per_page, landscape, margin, gap);
     let lut = util::tone_lut(tone.0, tone.1);
+    let adj = util::ColorAdjust { saturation: color.0, warmth: color.1, red: rgb.0, green: rgb.1, blue: rgb.2, invert };
     // con il posizionamento manuale la pagina composta ha il verso scelto: se il foglio del
     // driver è nell'altro verso, la pagina viene ruotata alla fine
     let mut sheet = RgbaImage::from_pixel(pw as u32, ph as u32, image::Rgba([255, 255, 255, 255]));
@@ -516,9 +580,10 @@ pub fn compose_sheet(
                 let [r, g, b, a] = px.0;
                 let (r, g, b) = (lut[r as usize], lut[g as usize], lut[b as usize]);
                 px.0 = if gray {
-                    let y = luma(r, g, b);
+                    let y = adj.apply_gray(luma(r, g, b));
                     [y, y, y, a]
                 } else {
+                    let [r, g, b] = adj.apply([r, g, b]);
                     [r, g, b, a]
                 };
             }
@@ -612,7 +677,7 @@ pub fn load_for_print(path: &std::path::Path, rot: u8, crop: Option<[f32; 4]>, m
 mod tests {
     use super::*;
 
-    /// Foto rossa di prova, scritta una volta nella cartella temporanea.
+    /// Foto rossa di prova, scritta nella cartella temporanea.
     fn red_photo(name: &str, w: u32, h: u32) -> PathBuf {
         let dir = std::env::temp_dir().join("vicp_tests");
         std::fs::create_dir_all(&dir).unwrap();
@@ -635,9 +700,30 @@ mod tests {
         p[0] > 230 && p[1] > 230 && p[2] > 230
     }
 
+    /// Compone una pagina con posizionamento manuale al margine, senza regolazioni.
+    fn sheet_manual(path: PathBuf, cw: i32, ch: i32, orientation: Orientation, px_per_mm: f32) -> RgbImage {
+        compose_sheet(
+            &[(path, 0u8, None)],
+            cw,
+            ch,
+            1,
+            orientation,
+            50,
+            0,
+            None,
+            (0.0, 0.0),
+            ColorMode::Color,
+            (0.0, 0.0),
+            (0.0, 0.0, 0.0),
+            false,
+            Some((0.0, 0.0, 1.0)),
+            px_per_mm,
+        )
+        .unwrap()
+    }
+
     #[test]
     fn landscape_page_is_the_portrait_page_turned() {
-        // area stampabile verticale della stampante
         assert_eq!(sheet_page_mm((210.0, 297.0), Orientation::Landscape), (297.0, 210.0));
         assert_eq!(sheet_page_mm((210.0, 297.0), Orientation::Portrait), (210.0, 297.0));
         // area già orizzontale: il verso verticale la gira
@@ -651,26 +737,11 @@ mod tests {
         // driver con foglio verticale (210x297 mm a 10 px/mm), scelta orizzontale
         let (cw, ch) = (2100, 2970);
         let photo = red_photo("rossa_orizzontale.png", 300, 150);
-        let items = vec![(photo, 0u8, None)];
-        let sheet = compose_sheet(
-            &items,
-            cw,
-            ch,
-            1,
-            Orientation::Landscape,
-            50,
-            0,
-            None,
-            (0.0, 0.0),
-            ColorMode::Color,
-            Some((0.0, 0.0, 1.0)),
-            10.0,
-        )
-        .unwrap();
+        let sheet = sheet_manual(photo, cw, ch, Orientation::Landscape, 10.0);
         // la pagina resta il foglio del driver
         assert_eq!((sheet.width(), sheet.height()), (cw as u32, ch as u32));
-        // la foto sta in alto a destra della pagina orizzontale: ruotando la pagina
-        // cade in alto a destra anche sul foglio verticale
+        // la foto sta in alto a sinistra della pagina orizzontale: ruotando la pagina
+        // cade in alto a destra del foglio verticale
         assert!(is_red(&sheet, cw - 100, 80), "foto non in alto a destra");
         assert!(is_white(&sheet, 80, 80), "la foto non deve stare in alto a sinistra");
         assert!(is_white(&sheet, 80, ch - 80), "la foto non deve stare in basso a sinistra");
@@ -680,22 +751,18 @@ mod tests {
     fn portrait_manual_placement_is_not_turned() {
         let (cw, ch) = (2100, 2970);
         let photo = red_photo("rossa_verticale.png", 300, 150);
-        let items = vec![(photo, 0u8, None)];
-        let sheet = compose_sheet(
-            &items,
-            cw,
-            ch,
-            1,
-            Orientation::Portrait,
-            50,
-            0,
-            None,
-            (0.0, 0.0),
-            ColorMode::Color,
-            Some((0.0, 0.0, 1.0)),
-            10.0,
-        )
-        .unwrap();
+        let sheet = sheet_manual(photo, cw, ch, Orientation::Portrait, 10.0);
+        assert!(is_red(&sheet, 80, 80));
+        assert!(is_white(&sheet, cw - 80, 80));
+    }
+
+    #[test]
+    fn landscape_manual_placement_on_landscape_driver_is_not_turned() {
+        // driver già orizzontale: nessuna rotazione, la foto resta in alto a sinistra
+        let (cw, ch) = (2970, 2100);
+        let photo = red_photo("rossa_driver_orizzontale.png", 300, 150);
+        let sheet = sheet_manual(photo, cw, ch, Orientation::Landscape, 10.0);
+        assert_eq!((sheet.width(), sheet.height()), (cw as u32, ch as u32));
         assert!(is_red(&sheet, 80, 80));
         assert!(is_white(&sheet, cw - 80, 80));
     }

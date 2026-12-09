@@ -6,6 +6,7 @@ use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
 
+use crate::print::Duplex;
 use image::codecs::jpeg::JpegEncoder;
 use image::RgbImage;
 
@@ -28,6 +29,8 @@ pub struct PdfBuilder {
     page_w: f32,
     page_h: f32,
     pages: usize,
+    /// fronte-retro dichiarato nel catalogo (lo usano i programmi che stampano il PDF)
+    duplex: Duplex,
 }
 
 impl PdfBuilder {
@@ -41,9 +44,15 @@ impl PdfBuilder {
             page_w: round2(page_mm.0.max(10.0) * PT_PER_MM),
             page_h: round2(page_mm.1.max(10.0) * PT_PER_MM),
             pages: 0,
+            duplex: Duplex::Off,
         };
         pdf.put(b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n")?;
         Ok(pdf)
+    }
+
+    /// Dichiara il fronte-retro: il PDF resta lo stesso, cambia solo la preferenza di stampa.
+    pub fn set_duplex(&mut self, duplex: Duplex) {
+        self.duplex = duplex;
     }
 
     fn put(&mut self, bytes: &[u8]) -> io::Result<()> {
@@ -116,7 +125,13 @@ impl PdfBuilder {
             .join(" ");
         let pages = format!("<< /Type /Pages /Count {} /Kids [{}] >>", self.pages, kids);
         self.object(PAGES_ID, pages.as_bytes())?;
-        let catalog = format!("<< /Type /Catalog /Pages {} 0 R >>", PAGES_ID);
+        // fronte-retro: preferenza letta dai programmi che stampano il PDF
+        let duplex = match self.duplex {
+            Duplex::Off => "",
+            Duplex::LongEdge => " /ViewerPreferences << /Duplex /DuplexFlipLongEdge >>",
+            Duplex::ShortEdge => " /ViewerPreferences << /Duplex /DuplexFlipShortEdge >>",
+        };
+        let catalog = format!("<< /Type /Catalog /Pages {} 0 R{} >>", PAGES_ID, duplex);
         self.object(CATALOG_ID, catalog.as_bytes())?;
 
         let xref_pos = self.pos;
@@ -186,6 +201,28 @@ mod tests {
         let soi = data.windows(2).position(|w| w == [0xFF, 0xD8]).expect("JPEG nel PDF");
         let jpeg = image::load_from_memory(&data[soi..]).expect("JPEG valida");
         assert_eq!((jpeg.width(), jpeg.height()), (8, 6));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Il fronte-retro scelto deve arrivare nel catalogo del PDF; spento non deve esserci.
+    #[test]
+    fn writes_duplex_preference() {
+        let dir = std::env::temp_dir().join(format!("vic-pdf-duplex-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let img = RgbImage::from_pixel(8, 6, image::Rgb([20, 120, 200]));
+        let mut build = |file: &str, duplex: Option<Duplex>| {
+            let path = dir.join(file);
+            let mut pdf = PdfBuilder::create(&path, (210.0, 297.0)).unwrap();
+            if let Some(d) = duplex {
+                pdf.set_duplex(d);
+            }
+            pdf.add_page(&img).unwrap();
+            pdf.finish().unwrap();
+            String::from_utf8_lossy(&std::fs::read(&path).unwrap()).into_owned()
+        };
+        assert!(build("lungo.pdf", Some(Duplex::LongEdge)).contains("/Duplex /DuplexFlipLongEdge"));
+        assert!(build("corto.pdf", Some(Duplex::ShortEdge)).contains("/Duplex /DuplexFlipShortEdge"));
+        assert!(!build("fronte.pdf", None).contains("/Duplex"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

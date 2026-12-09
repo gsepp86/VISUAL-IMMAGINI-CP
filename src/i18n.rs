@@ -144,6 +144,19 @@ pub fn t(it: &'static str) -> &'static str {
         "Automatico (miglior verso)" => "Automatic (best direction)",
         "Verticale" => "Portrait",
         "Orizzontale" => "Landscape",
+        "Fronte-retro" => "Double-sided",
+        "Stampa solo sul fronte del foglio" => "Prints on the front of the sheet only",
+        "Orizzontale (lato lungo)" => "Horizontal (long edge)",
+        "Verticale (lato corto)" => "Vertical (short edge)",
+        "Il retro si legge capovolgendo il foglio sul lato lungo, come un libro" => {
+            "The back reads when the sheet is flipped on its long edge, like a book"
+        }
+        "Il retro si legge capovolgendo il foglio sul lato corto, come un calendario" => {
+            "The back reads when the sheet is flipped on its short edge, like a calendar"
+        }
+        "{} immagini → {} pagine, {} fogli in fronte-retro" => {
+            "{} images → {} pages, {} double-sided sheets"
+        }
         "Colori di stampa" => "Print colors",
         "Automatico" => "Automatic",
         "Colori" => "Color",
@@ -208,6 +221,17 @@ pub fn t(it: &'static str) -> &'static str {
         "Regolazione foto" => "Photo adjustment",
         "Chiaro / scuro" => "Brightness",
         "Contrasto" => "Contrast",
+        "Saturazione" => "Saturation",
+        "Temperatura colore" => "Color temperature",
+        "Rosso" => "Red",
+        "Verde" => "Green",
+        "Blu" => "Blue",
+        "Rosso, verde e blu: correzione dei singoli canali, 0 = com'è" => {
+            "Red, green and blue: per-channel correction, 0 = unchanged"
+        }
+        "Inverti colori" => "Invert colors",
+        "I colori si regolano con stampa a colori o automatica" => "Colors are adjusted with color or automatic printing",
+        "Stampa il negativo: vale anche per il bianco e nero" => "Prints the negative: works in black and white too",
         "Preferenze e driver della stampante…" => "Printer preferences and driver…",
         "Stampa in corso… {} di {}" => "Printing… {} of {}",
         "Salva come PDF…" => "Save as PDF…",

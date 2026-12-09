@@ -18,16 +18,21 @@ const DIB_RGB_COLORS: u32 = 0;
 const SRCCOPY: u32 = 0x00CC_0020;
 const DM_ORIENTATION: u32 = 0x0000_0001;
 const DM_COLOR_FIELD: u32 = 0x0000_0800;
+const DM_DUPLEX_FIELD: u32 = 0x0000_1000;
 const DM_IN_BUFFER: u32 = 8;
 const DM_OUT_BUFFER: u32 = 2;
 const DMORIENT_PORTRAIT: i16 = 1;
 const DMORIENT_LANDSCAPE: i16 = 2;
 const DMCOLOR_MONOCHROME: i16 = 1;
 const DMCOLOR_COLOR: i16 = 2;
+const DMDUP_SIMPLEX: i16 = 1;
+const DMDUP_VERTICAL: i16 = 2;
+const DMDUP_HORIZONTAL: i16 = 3;
 // posizione dei campi nella struttura DEVMODEW di Windows
 const DM_FIELDS_OFFSET: usize = 72;
 const DM_ORIENTATION_OFFSET: usize = 76;
 const DM_COLOR_OFFSET: usize = 92;
+const DM_DUPLEX_OFFSET: usize = 94;
 
 #[repr(C)]
 struct DocInfoW {
@@ -329,10 +334,15 @@ impl PrinterDc {
     }
 
     /// Apre la stampante imponendo al driver le preferenze scelte:
-    /// verso della carta (Some(true) = orizzontale) e colore (Some(true) = colori).
-    /// None lascia la preferenza predefinita del driver.
-    pub fn open_with(printer: &str, landscape: Option<bool>, color: Option<bool>) -> Result<Self, String> {
-        if landscape.is_none() && color.is_none() {
+    /// verso della carta (Some(true) = orizzontale), colore (Some(true) = colori) e
+    /// fronte-retro; None lascia la preferenza predefinita del driver.
+    pub fn open_with(
+        printer: &str,
+        landscape: Option<bool>,
+        color: Option<bool>,
+        duplex: Option<crate::print::Duplex>,
+    ) -> Result<Self, String> {
+        if landscape.is_none() && color.is_none() && duplex.is_none() {
             return Self::open(printer);
         }
         let name = wide(printer);
@@ -354,6 +364,17 @@ impl PrinterDc {
                         let mode: i16 = if colori { DMCOLOR_COLOR } else { DMCOLOR_MONOCHROME };
                         *(dm.add(DM_FIELDS_OFFSET) as *mut u32) |= DM_COLOR_FIELD;
                         *(dm.add(DM_COLOR_OFFSET) as *mut i16) = mode;
+                    }
+                    if let Some(dup) = duplex {
+                        // DMDUP_VERTICAL = si legge come un libro (lato lungo),
+                        // DMDUP_HORIZONTAL = si legge come un calendario (lato corto)
+                        let mode: i16 = match dup {
+                            crate::print::Duplex::Off => DMDUP_SIMPLEX,
+                            crate::print::Duplex::LongEdge => DMDUP_VERTICAL,
+                            crate::print::Duplex::ShortEdge => DMDUP_HORIZONTAL,
+                        };
+                        *(dm.add(DM_FIELDS_OFFSET) as *mut u32) |= DM_DUPLEX_FIELD;
+                        *(dm.add(DM_DUPLEX_OFFSET) as *mut i16) = mode;
                     }
                     if DocumentPropertiesW(0, null(), name.as_ptr(), dm, dm, DM_IN_BUFFER | DM_OUT_BUFFER) == 1 {
                         let hdc = CreateDCW(driver.as_ptr(), name.as_ptr(), null(), dm as *const c_void);
