@@ -313,11 +313,11 @@ impl PrinterDc {
                 }
             }
             // 2) driver che non espone la DEVMODE predefinita: gliela si chiede
-            let size = DocumentPropertiesW(0, name.as_ptr(), name.as_ptr(), std::ptr::null_mut(), null(), 0);
+            let size = DocumentPropertiesW(0, null(), name.as_ptr(), std::ptr::null_mut(), null(), 0);
             if size > 0 {
                 let mut buf = vec![0u64; (size as usize + 7) / 8];
                 let dm = buf.as_mut_ptr() as *mut u8;
-                if DocumentPropertiesW(0, name.as_ptr(), name.as_ptr(), dm, null(), DM_OUT_BUFFER) == 1 {
+                if DocumentPropertiesW(0, null(), name.as_ptr(), dm, null(), DM_OUT_BUFFER) == 1 {
                     if let Some(found) = color_from_devmode(dm) {
                         return Some(found);
                     }
@@ -338,11 +338,13 @@ impl PrinterDc {
         let name = wide(printer);
         let driver = wide("WINSPOOL");
         unsafe {
-            let size = DocumentPropertiesW(0, name.as_ptr(), name.as_ptr(), std::ptr::null_mut(), std::ptr::null(), 0);
+            // hPrinter si passa NULL e il nome della coda come dispositivo: è il modo
+            // documentato di leggere la DEVMODE corrente di una stampante
+            let size = DocumentPropertiesW(0, null(), name.as_ptr(), std::ptr::null_mut(), null(), 0);
             if size > 0 {
                 let mut buf = vec![0u64; (size as usize + 7) / 8];
                 let dm = buf.as_mut_ptr() as *mut u8;
-                if DocumentPropertiesW(0, name.as_ptr(), name.as_ptr(), dm, std::ptr::null(), DM_OUT_BUFFER) == 1 {
+                if DocumentPropertiesW(0, null(), name.as_ptr(), dm, null(), DM_OUT_BUFFER) == 1 {
                     if let Some(land) = landscape {
                         let orient: i16 = if land { DMORIENT_LANDSCAPE } else { DMORIENT_PORTRAIT };
                         *(dm.add(DM_FIELDS_OFFSET) as *mut u32) |= DM_ORIENTATION;
@@ -353,7 +355,7 @@ impl PrinterDc {
                         *(dm.add(DM_FIELDS_OFFSET) as *mut u32) |= DM_COLOR_FIELD;
                         *(dm.add(DM_COLOR_OFFSET) as *mut i16) = mode;
                     }
-                    if DocumentPropertiesW(0, name.as_ptr(), name.as_ptr(), dm, dm, DM_IN_BUFFER | DM_OUT_BUFFER) == 1 {
+                    if DocumentPropertiesW(0, null(), name.as_ptr(), dm, dm, DM_IN_BUFFER | DM_OUT_BUFFER) == 1 {
                         let hdc = CreateDCW(driver.as_ptr(), name.as_ptr(), null(), dm as *const c_void);
                         if hdc != 0 {
                             return Ok(PrinterDc { hdc });

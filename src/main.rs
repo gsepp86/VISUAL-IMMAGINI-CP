@@ -148,6 +148,8 @@ struct PrintUi {
     contrast: f32,
     /// colori, bianco e nero (scala di grigi) o automatico
     color_mode: print::ColorMode,
+    /// l'utente ha scelto i colori: la scelta non va sovrascritta con quella del driver
+    color_chosen: bool,
     /// numero di copie da stampare
     copies: u32,
     /// valori con cui sono state preparate le anteprime
@@ -218,6 +220,7 @@ impl PrintUi {
             brightness: 0.0,
             contrast: 0.0,
             color_mode: print::ColorMode::Auto,
+            color_chosen: false,
             tone_applied: None,
             repeat: 1,
             custom_cm: (10.0, 15.0),
@@ -580,10 +583,12 @@ impl App {
             .or_else(|| default.and_then(|d| printers.iter().position(|p| *p == d)))
             .unwrap_or(0);
         self.print.printers = printers;
-        // a ogni apertura il colore riparte da quello predefinito del driver
+        // il colore del driver si usa solo se l'utente non ha mai scelto il suo
         let sel = self.print.printers.get(self.print.selected).cloned();
-        if let Some(mode) = print::printer_default_color(sel.as_deref()) {
-            self.print.color_mode = mode;
+        if !self.print.color_chosen {
+            if let Some(mode) = print::printer_default_color(sel.as_deref()) {
+                self.print.color_mode = mode;
+            }
         }
         self.print.scope = scope;
         self.print.message.clear();
@@ -2058,8 +2063,11 @@ impl App {
                 self.print.margin_mm = self.print.printer_margin_mm.min(30.0);
             }
             self.print.margin_locked = false;
-            if let Some(mode) = print::printer_default_color(sel_name.as_deref()) {
-                self.print.color_mode = mode;
+            // la scelta dei colori dell'utente vince su quella del driver
+            if !self.print.color_chosen {
+                if let Some(mode) = print::printer_default_color(sel_name.as_deref()) {
+                    self.print.color_mode = mode;
+                }
             }
             self.print.page_for = sel_name.clone();
         }
@@ -2258,11 +2266,15 @@ fn print_contents_ui(
                     ui.spacing_mut().item_spacing.y = 3.0;
 
                     ui.label(egui::RichText::new(i18n::t("Colori di stampa")).strong());
+                    let color_before = p.color_mode;
                     ui.horizontal_wrapped(|ui| {
                         ui.selectable_value(&mut p.color_mode, print::ColorMode::Auto, i18n::t("Automatico"));
                         ui.selectable_value(&mut p.color_mode, print::ColorMode::Color, i18n::t("Colori"));
                         ui.selectable_value(&mut p.color_mode, print::ColorMode::Gray, i18n::t("Bianco e nero"));
                     });
+                    if p.color_mode != color_before {
+                        p.color_chosen = true;
+                    }
                     ui.label(
                         egui::RichText::new(i18n::t("B/N: scala di grigi; Automatico solo per foto già in grigio"))
                             .color(col::text_dim())
@@ -2461,10 +2473,12 @@ fn print_contents_ui(
                         // zoom per far stare l'immagine nell'area stampabile
                         if let Some(it) = preview_items.first() {
                             let (fw, fh) = it.cropped_turn(p.image_turn());
-                            let img_w_mm = fw as f32 / 300.0 * 25.4;
-                            let img_h_mm = fh as f32 / 300.0 * 25.4;
-                            let printable_w = p.page_mm.0 - 2.0 * p.inner_margin_mm();
-                            let printable_h = p.page_mm.1 - 2.0 * p.inner_margin_mm();
+                            let img_w_mm = fw as f32 / util::NATURAL_DPI * 25.4;
+                            let img_h_mm = fh as f32 / util::NATURAL_DPI * 25.4;
+                            // il foglio nell'orientamento scelto, come stampa e anteprima
+                            let (pw_mm, ph_mm) = print::sheet_page_mm(p.page_mm, p.orientation);
+                            let printable_w = pw_mm - 2.0 * p.inner_margin_mm();
+                            let printable_h = ph_mm - 2.0 * p.inner_margin_mm();
                             if img_w_mm > 0.0 && img_h_mm > 0.0 {
                                 p.img_zoom = (printable_w / img_w_mm).min(printable_h / img_h_mm).max(0.1);
                             }
@@ -2487,8 +2501,8 @@ fn print_contents_ui(
             // dimensioni immagine in tempo reale
             if let Some(it) = preview_items.first() {
                 let (fw, fh) = it.cropped_turn(p.image_turn());
-                let img_w_mm = fw as f32 / 300.0 * 25.4;
-                let img_h_mm = fh as f32 / 300.0 * 25.4;
+                let img_w_mm = fw as f32 / util::NATURAL_DPI * 25.4;
+                let img_h_mm = fh as f32 / util::NATURAL_DPI * 25.4;
                 let (disp_w, disp_h) = if p.manual_place && manual_available {
                     (img_w_mm * p.img_zoom, img_h_mm * p.img_zoom)
                 } else {
@@ -2910,6 +2924,8 @@ fn load_print_prefs(p: &mut PrintUi) {
         Some("bianconero") => print::ColorMode::Gray,
         _ => print::ColorMode::Auto,
     };
+    // un colore salvato è una scelta dell'utente: non si sostituisce con quello del driver
+    p.color_chosen = setting(&map, "stampa.colori").is_some();
     if let Some(v) = setting(&map, "stampa.rotazione").and_then(|v| v.parse::<u8>().ok()) {
         p.img_turn = v % 4;
     }
@@ -3034,11 +3050,7 @@ fn draw_page_preview(
     max_h: f32,
 ) {
     // il verso scelto ribalta la pagina della stampante, come farà il driver
-    let (pw_mm, ph_mm) = match orientation {
-        print::Orientation::Portrait if page_mm.0 > page_mm.1 => (page_mm.1, page_mm.0),
-        print::Orientation::Landscape if page_mm.0 < page_mm.1 => (page_mm.1, page_mm.0),
-        _ => page_mm,
-    };
+    let (pw_mm, ph_mm) = print::sheet_page_mm(page_mm, orientation);
     // anteprima compatta, affiancata ai controlli
     let s = (max_w / pw_mm).min(max_h / ph_mm);
     let page = vec2(pw_mm * s, ph_mm * s);
@@ -3068,16 +3080,14 @@ fn draw_page_preview(
     if manual && items.len() == 1 {
         if let Some(it) = items.first() {
             let (fw, fh) = it.cropped_turn(turn);
-            // dimensione immagine in mm a 300 dpi
-            let img_w_mm = fw as f32 / 300.0 * 25.4;
-            let img_h_mm = fh as f32 / 300.0 * 25.4;
+            // dimensione naturale dell'immagine in mm, come nella stampa
+            let img_w_mm = fw as f32 / util::NATURAL_DPI * 25.4;
+            let img_h_mm = fh as f32 / util::NATURAL_DPI * 25.4;
             let zw = img_w_mm * *zoom;
             let zh = img_h_mm * *zoom;
-            let printable_w = pw_mm - 2.0 * margin_mm;
-            let printable_h = ph_mm - 2.0 * margin_mm;
-            // posizione in mm (margine + offset), poi punti
-            let x_mm = margin_mm + offset_mm.0;
-            let y_mm = margin_mm + offset_mm.1;
+            // margine + spostamento, trattenuto dentro il foglio come nella stampa
+            let x_mm = (margin_mm + offset_mm.0).clamp(0.0, (pw_mm - zw).max(0.0));
+            let y_mm = (margin_mm + offset_mm.1).clamp(0.0, (ph_mm - zh).max(0.0));
             let shown = Rect::from_min_size(
                 rect.min + vec2(x_mm * s, y_mm * s),
                 vec2(zw * s, zh * s),
@@ -3096,8 +3106,6 @@ fn draw_page_preview(
             }
             // bordo dell'immagine
             clip.rect_stroke(shown, 0.0, Stroke::new(1.0_f32, Color32::from_rgb(56, 160, 255)), egui::StrokeKind::Outside);
-            // dimensioni reali in mm
-            let _ = (printable_w, printable_h);
         }
         return;
     }
@@ -3136,11 +3144,7 @@ fn draw_page_preview(
 
 /// Anteprima del poster: il primo foglio, con la parte della foto che vi cade.
 fn draw_poster_preview(ui: &mut egui::Ui, items: &[PreviewItem], page_mm: (f32, f32), cols: u32, rows: u32, orientation: print::Orientation, max_w: f32, max_h: f32) {
-    let (pw_mm, ph_mm) = match orientation {
-        print::Orientation::Portrait if page_mm.0 > page_mm.1 => (page_mm.1, page_mm.0),
-        print::Orientation::Landscape if page_mm.0 < page_mm.1 => (page_mm.1, page_mm.0),
-        _ => page_mm,
-    };
+    let (pw_mm, ph_mm) = print::sheet_page_mm(page_mm, orientation);
     let s = (max_w / pw_mm).min(max_h / ph_mm);
     let page = vec2(pw_mm * s, ph_mm * s);
     let col_w = ui.available_width().max(page.x);

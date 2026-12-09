@@ -307,6 +307,37 @@ pub fn tone_lut(brightness: f32, contrast: f32) -> [u8; 256] {
     lut
 }
 
+/// Pixel per pollice con cui i pixel della foto diventano millimetri (dimensione naturale).
+/// Lo usano uguale l'anteprima, la stampa e il PDF.
+pub const NATURAL_DPI: f32 = 300.0;
+
+/// Rettangolo della foto con posizionamento manuale, nella stessa unità della pagina.
+/// `px_per_mm` = pixel del foglio per millimetro; la foto ha la sua dimensione naturale
+/// (`NATURAL_DPI`) per lo `zoom`. Margine e spostamento sono in mm. Il rettangolo resta nel foglio.
+pub fn manual_rect(
+    img_w: u32,
+    img_h: u32,
+    px_per_mm: f32,
+    margin: i32,
+    offset_mm: (f32, f32),
+    zoom: f32,
+    page: (i32, i32),
+) -> RectI {
+    // pixel della foto -> pixel della pagina: mm = px / NATURAL_DPI * 25.4
+    let k = (px_per_mm * 25.4 / NATURAL_DPI).max(0.0);
+    let z = zoom.max(0.01);
+    let w = (((img_w as f32) * k * z).round() as i32).clamp(1, page.0.max(1));
+    let h = (((img_h as f32) * k * z).round() as i32).clamp(1, page.1.max(1));
+    let x = (margin as f32 + offset_mm.0 * px_per_mm).round() as i32;
+    let y = (margin as f32 + offset_mm.1 * px_per_mm).round() as i32;
+    RectI {
+        x: x.clamp(0, (page.0 - w).max(0)),
+        y: y.clamp(0, (page.1 - h).max(0)),
+        w,
+        h,
+    }
+}
+
 /// Riquadro della foto dentro una cella, alla dimensione reale `tw` x `th` (stessa unità della cella).
 /// Il lato lungo della foto va sul lato lungo del formato; se la cella è più piccola la foto
 /// si riduce in proporzione (mai deformata).
@@ -537,6 +568,26 @@ mod tests {
         assert!(r.w <= 1000 && r.h <= 1000);
         assert!((r.w as f32 / r.h as f32 - 1.5).abs() < 0.01);
         assert_eq!(r.x, 0);
+    }
+
+    #[test]
+    fn manual_rect_keeps_natural_size_in_mm() {
+        let ppm = NATURAL_DPI / 25.4; // pagina a 300 dpi: 1 px = 1 px
+        // foto 3000x2000 px = 254x169 mm sul foglio orizzontale, al margine
+        let r = manual_rect(3000, 2000, ppm, 50, (0.0, 0.0), 1.0, (3508, 2480));
+        assert_eq!((r.w, r.h), (3000, 2000));
+        assert_eq!((r.x, r.y), (50, 50));
+        // spostamento di 10 mm e 5 mm
+        let r = manual_rect(3000, 2000, ppm, 50, (10.0, 5.0), 1.0, (3508, 2480));
+        assert_eq!(r.x, 50 + (10.0 * ppm).round() as i32);
+        assert_eq!(r.y, 50 + (5.0 * ppm).round() as i32);
+        // stampante a 150 dpi: metà pixel, ma stessa dimensione in millimetri
+        let r = manual_rect(3000, 2000, 150.0 / 25.4, 25, (0.0, 0.0), 0.2, (1240, 1754));
+        assert_eq!((r.w, r.h), (300, 200));
+        // spostamento oltre il bordo: la foto resta dentro il foglio
+        let r = manual_rect(3000, 2000, ppm, 50, (500.0, 500.0), 1.0, (1000, 1000));
+        assert_eq!((r.x, r.y), (0, 0));
+        assert!(r.w <= 1000 && r.h <= 1000);
     }
 
     #[test]

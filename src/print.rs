@@ -90,6 +90,16 @@ pub fn sheet_landscape(
     }
 }
 
+/// Foglio (larghezza, altezza) in mm nell'orientamento scelto: è la pagina che esce dal PDF
+/// e la stessa che mostra l'anteprima.
+pub fn sheet_page_mm(page_mm: (f32, f32), orientation: Orientation) -> (f32, f32) {
+    match orientation {
+        Orientation::Portrait if page_mm.0 > page_mm.1 => (page_mm.1, page_mm.0),
+        Orientation::Landscape if page_mm.0 < page_mm.1 => (page_mm.1, page_mm.0),
+        _ => page_mm,
+    }
+}
+
 /// Area stampabile della stampante in mm (A4 se non disponibile).
 #[cfg(windows)]
 pub fn printer_page_mm(name: Option<&str>) -> (f32, f32) {
@@ -170,14 +180,16 @@ fn run_pdf_inner(
         return Err(crate::i18n::t("Nessuna immagine da stampare.").to_string());
     }
     let px_per_mm = PDF_DPI / 25.4;
-    let cw = ((job.page_mm.0 * px_per_mm).round() as i32).max(1);
-    let ch = ((job.page_mm.1 * px_per_mm).round() as i32).max(1);
+    // la pagina del PDF ha lo stesso verso della stampa e dell'anteprima
+    let page_mm = sheet_page_mm(job.page_mm, job.orientation);
+    let cw = ((page_mm.0 * px_per_mm).round() as i32).max(1);
+    let ch = ((page_mm.1 * px_per_mm).round() as i32).max(1);
     let margin = (job.margin_mm * px_per_mm).round() as i32;
     let gap = (job.gap_mm * px_per_mm).round() as i32;
     let photo_px = job.photo_mm.map(|(w, h)| (w * px_per_mm, h * px_per_mm));
     let fail = |e: std::io::Error| crate::i18n::fill(crate::i18n::t("Impossibile creare il PDF: {}"), &[e.to_string()]);
 
-    let mut pdf = crate::pdf::PdfBuilder::create(dest, job.page_mm).map_err(fail)?;
+    let mut pdf = crate::pdf::PdfBuilder::create(dest, page_mm).map_err(fail)?;
     if let Some((cols, rows)) = job.poster {
         if !run_pdf_poster(job, cols, rows, (cw, ch), &mut pdf, cancel, tx, notify)? {
             drop(pdf);
@@ -210,6 +222,7 @@ fn run_pdf_inner(
                     job.tone,
                     job.color_mode,
                     job.image_place,
+                    px_per_mm,
                 )?;
                 pdf.add_page(&sheet).map_err(fail)?;
                 done += 1;
@@ -320,7 +333,7 @@ fn run_inner(job: &Job, cancel: &AtomicBool, tx: &Sender<Msg>, notify: &dyn Fn()
             dc.abort_doc();
             return Ok(false);
         }
-        let sheet = match compose_sheet(chunk, cw, ch, per_page, job.orientation, margin, gap, photo_px, job.tone, job.color_mode, job.image_place) {
+        let sheet = match compose_sheet(chunk, cw, ch, per_page, job.orientation, margin, gap, photo_px, job.tone, job.color_mode, job.image_place, px_per_mm) {
             Ok(s) => s,
             Err(e) => {
                 dc.abort_doc();
@@ -437,9 +450,23 @@ pub fn compose_sheet(
     tone: (f32, f32),
     color_mode: ColorMode,
     image_place: Option<(f32, f32, f32)>,
+    px_per_mm: f32,
 ) -> Result<RgbImage, String> {
+    // posizionamento manuale: una sola foto, quindi si decodifica a piena risoluzione,
+    // così la dimensione in millimetri è la stessa dell'anteprima
+    let manual = image_place.filter(|_| chunk.len() == 1);
+    // verso della pagina scelta diverso dal foglio del driver: il foglio composto va ruotato,
+    // come fanno già le celle della griglia
+    let turned = manual.is_some()
+        && match orientation {
+            Orientation::Landscape => cw < ch,
+            Orientation::Portrait => cw > ch,
+            Orientation::Auto => false,
+        };
+    // il posizionamento manuale si misura sulla pagina nel verso scelto
+    let (pw, ph) = if turned { (ch, cw) } else { (cw, ch) };
     // lato massimo utile: non serve decodificare più della pagina intera
-    let max_side = cw.max(ch).max(1) as u32;
+    let max_side = if manual.is_some() { u32::MAX } else { cw.max(ch).max(1) as u32 };
 
     // decodifica a gruppi di 4 in parallelo (limita la memoria con 12 o 16 foto per pagina)
     let mut decoded: Vec<Result<DynamicImage, String>> = Vec::with_capacity(chunk.len());
@@ -468,19 +495,16 @@ pub fn compose_sheet(
     // celle già nell'orientamento della stampante: stessa geometria dell'anteprima
     let cells = util::page_cells(cw, ch, per_page, landscape, margin, gap);
     let lut = util::tone_lut(tone.0, tone.1);
-    let mut sheet = RgbaImage::from_pixel(cw as u32, ch as u32, image::Rgba([255, 255, 255, 255]));
+    // con il posizionamento manuale la pagina composta ha il verso scelto: se il foglio del
+    // driver è nell'altro verso, la pagina viene ruotata alla fine
+    let mut sheet = RgbaImage::from_pixel(pw as u32, ph as u32, image::Rgba([255, 255, 255, 255]));
     for (i, (img, cell)) in decoded.into_iter().zip(cells.iter()).enumerate() {
         if let Ok(img) = img {
-            let manual = image_place.filter(|_| i == 0 && chunk.len() == 1);
-            let (turn, r) = if let Some((ox, oy, zoom)) = manual {
-                let px_per_mm = 300.0 / 25.4;
-                let w = ((img.width() as f32) * zoom).round().max(1.0) as i32;
-                let h = ((img.height() as f32) * zoom).round().max(1.0) as i32;
-                let x = (margin as f32 + ox * px_per_mm).round() as i32;
-                let y = (margin as f32 + oy * px_per_mm).round() as i32;
-                let x = x.clamp(0, (cw - w).max(0));
-                let y = y.clamp(0, (ch - h).max(0));
-                (false, util::RectI { x, y, w, h })
+            let (turn, r) = if let (Some((ox, oy, zoom)), 0) = (manual, i) {
+                (
+                    false,
+                    util::manual_rect(img.width(), img.height(), px_per_mm, margin, (ox, oy), zoom, (pw, ph)),
+                )
             } else {
                 // ogni foto sceglie il verso che la fa stare più grande nella cella
                 util::place_photo(*cell, img.width(), img.height(), photo_px)
@@ -501,7 +525,13 @@ pub fn compose_sheet(
             imageops::overlay(&mut sheet, &small, r.x as i64, r.y as i64);
         }
     }
-    Ok(DynamicImage::ImageRgba8(sheet).to_rgb8())
+    let sheet = DynamicImage::ImageRgba8(sheet).to_rgb8();
+    // il driver ha il foglio nel verso opposto a quello scelto: si ruota la pagina composta,
+    // così l'immagine posizionata a mano resta dove la mostra l'anteprima
+    if turned {
+        return Ok(image::imageops::rotate90(&sheet));
+    }
+    Ok(sheet)
 }
 
 /// Luminanza (scala di grigi) di un pixel.
@@ -576,4 +606,97 @@ pub fn load_for_print(path: &std::path::Path, rot: u8, crop: Option<[f32; 4]>, m
         img = img.resize(max_side, max_side, FilterType::Triangle);
     }
     Ok(img)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Foto rossa di prova, scritta una volta nella cartella temporanea.
+    fn red_photo(name: &str, w: u32, h: u32) -> PathBuf {
+        let dir = std::env::temp_dir().join("vicp_tests");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(name);
+        let img = RgbImage::from_pixel(w, h, Rgb([230, 20, 20]));
+        img.save(&path).unwrap();
+        path
+    }
+
+    fn is_red(img: &RgbImage, x: i32, y: i32) -> bool {
+        if x < 0 || y < 0 || x >= img.width() as i32 || y >= img.height() as i32 {
+            return false;
+        }
+        let p = img.get_pixel(x as u32, y as u32).0;
+        p[0] > 200 && p[1] < 90 && p[2] < 90
+    }
+
+    fn is_white(img: &RgbImage, x: i32, y: i32) -> bool {
+        let p = img.get_pixel(x as u32, y as u32).0;
+        p[0] > 230 && p[1] > 230 && p[2] > 230
+    }
+
+    #[test]
+    fn landscape_page_is_the_portrait_page_turned() {
+        // area stampabile verticale della stampante
+        assert_eq!(sheet_page_mm((210.0, 297.0), Orientation::Landscape), (297.0, 210.0));
+        assert_eq!(sheet_page_mm((210.0, 297.0), Orientation::Portrait), (210.0, 297.0));
+        // area già orizzontale: il verso verticale la gira
+        assert_eq!(sheet_page_mm((297.0, 210.0), Orientation::Portrait), (210.0, 297.0));
+        assert_eq!(sheet_page_mm((297.0, 210.0), Orientation::Landscape), (297.0, 210.0));
+        assert_eq!(sheet_page_mm((210.0, 297.0), Orientation::Auto), (210.0, 297.0));
+    }
+
+    #[test]
+    fn landscape_manual_placement_follows_the_page() {
+        // driver con foglio verticale (210x297 mm a 10 px/mm), scelta orizzontale
+        let (cw, ch) = (2100, 2970);
+        let photo = red_photo("rossa_orizzontale.png", 300, 150);
+        let items = vec![(photo, 0u8, None)];
+        let sheet = compose_sheet(
+            &items,
+            cw,
+            ch,
+            1,
+            Orientation::Landscape,
+            50,
+            0,
+            None,
+            (0.0, 0.0),
+            ColorMode::Color,
+            Some((0.0, 0.0, 1.0)),
+            10.0,
+        )
+        .unwrap();
+        // la pagina resta il foglio del driver
+        assert_eq!((sheet.width(), sheet.height()), (cw as u32, ch as u32));
+        // la foto sta in alto a destra della pagina orizzontale: ruotando la pagina
+        // cade in alto a destra anche sul foglio verticale
+        assert!(is_red(&sheet, cw - 100, 80), "foto non in alto a destra");
+        assert!(is_white(&sheet, 80, 80), "la foto non deve stare in alto a sinistra");
+        assert!(is_white(&sheet, 80, ch - 80), "la foto non deve stare in basso a sinistra");
+    }
+
+    #[test]
+    fn portrait_manual_placement_is_not_turned() {
+        let (cw, ch) = (2100, 2970);
+        let photo = red_photo("rossa_verticale.png", 300, 150);
+        let items = vec![(photo, 0u8, None)];
+        let sheet = compose_sheet(
+            &items,
+            cw,
+            ch,
+            1,
+            Orientation::Portrait,
+            50,
+            0,
+            None,
+            (0.0, 0.0),
+            ColorMode::Color,
+            Some((0.0, 0.0, 1.0)),
+            10.0,
+        )
+        .unwrap();
+        assert!(is_red(&sheet, 80, 80));
+        assert!(is_white(&sheet, cw - 80, 80));
+    }
 }
