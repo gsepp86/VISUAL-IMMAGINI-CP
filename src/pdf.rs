@@ -2,9 +2,9 @@
 //! Ogni pagina è la stessa immagine che andrebbe alla stampante, salvata in JPEG ad alta qualità
 //! e messa su un foglio delle stesse dimensioni (area stampabile della stampante scelta).
 
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::print::Duplex;
 use image::codecs::jpeg::JpegEncoder;
@@ -20,8 +20,18 @@ const PT_PER_MM: f32 = 72.0 / 25.4;
 const JPEG_QUALITY: u8 = 92;
 
 /// PDF in costruzione: si aggiungono le pagine una alla volta, poi si chiude con `finish`.
+///
+/// Si scrive su un file temporaneo nella stessa cartella della destinazione e lo si rinomina
+/// sulla destinazione solo a `finish` riuscito: se l'utente annulla o qualcosa va storto si
+/// cancella solo il temporaneo, e un PDF già esistente con quel nome resta intatto.
 pub struct PdfBuilder {
-    file: BufWriter<File>,
+    file: Option<BufWriter<File>>,
+    /// file temporaneo su cui si sta scrivendo
+    tmp: PathBuf,
+    /// destinazione finale, sostituita solo a lavoro finito
+    dest: PathBuf,
+    /// vero dopo la rinomina: il Drop non deve più cancellare nulla
+    done: bool,
     /// posizione corrente nel file (serve alla tabella xref)
     pos: u64,
     /// posizione di ogni oggetto, per numero di oggetto
@@ -36,9 +46,14 @@ pub struct PdfBuilder {
 impl PdfBuilder {
     /// Inizia un PDF con fogli di `page_mm` millimetri (larghezza, altezza).
     pub fn create(path: &Path, page_mm: (f32, f32)) -> io::Result<Self> {
-        let file = File::create(path)?;
+        let tmp = temp_path(path);
+        // create_new: se per caso il temporaneo esiste già non lo si tronca, si fallisce
+        let file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
         let mut pdf = PdfBuilder {
-            file: BufWriter::new(file),
+            file: Some(BufWriter::new(file)),
+            tmp,
+            dest: path.to_path_buf(),
+            done: false,
             pos: 0,
             offsets: vec![0],
             page_w: round2(page_mm.0.max(10.0) * PT_PER_MM),
@@ -56,7 +71,8 @@ impl PdfBuilder {
     }
 
     fn put(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.file.write_all(bytes)?;
+        let file = self.file.as_mut().expect("PDF già chiuso");
+        file.write_all(bytes)?;
         self.pos += bytes.len() as u64;
         Ok(())
     }
@@ -150,7 +166,44 @@ impl PdfBuilder {
             )
             .as_bytes(),
         )?;
-        self.file.flush()
+        // si chiude il temporaneo (su Windows un file aperto non si rinomina) e solo ora
+        // lo si mette al posto della destinazione, sostituendo l'eventuale file precedente
+        if let Some(mut file) = self.file.take() {
+            file.flush()?;
+            drop(file);
+        }
+        match std::fs::rename(&self.tmp, &self.dest) {
+            Ok(()) => {
+                self.done = true;
+                Ok(())
+            }
+            Err(e) => Err(e), // il Drop cancella il temporaneo, la destinazione resta com'era
+        }
+    }
+}
+
+impl Drop for PdfBuilder {
+    fn drop(&mut self) {
+        if !self.done {
+            // annullo o errore: via solo il temporaneo, mai la destinazione
+            drop(self.file.take());
+            let _ = std::fs::remove_file(&self.tmp);
+        }
+    }
+}
+
+/// Temporaneo accanto alla destinazione (stessa cartella, così la rinomina è atomica),
+/// con nome univoco per processo e istante di creazione.
+fn temp_path(dest: &Path) -> PathBuf {
+    let name = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "documento.pdf".to_string());
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp_name = format!(".{name}.tmp-{}-{nanos}", std::process::id());
+    match dest.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir.join(tmp_name),
+        _ => PathBuf::from(tmp_name),
     }
 }
 
@@ -201,6 +254,32 @@ mod tests {
         let soi = data.windows(2).position(|w| w == [0xFF, 0xD8]).expect("JPEG nel PDF");
         let jpeg = image::load_from_memory(&data[soi..]).expect("JPEG valida");
         assert_eq!((jpeg.width(), jpeg.height()), (8, 6));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Sovrascrivere un PDF esistente e poi abbandonare il lavoro non deve toccarlo:
+    /// si scrive sul temporaneo e la destinazione cambia solo a `finish` riuscito.
+    #[test]
+    fn abandoned_pdf_keeps_existing_destination() {
+        let dir = std::env::temp_dir().join(format!("vic-pdf-atomic-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("esistente.pdf");
+        std::fs::write(&path, b"PDF precedente").unwrap();
+        let img = RgbImage::from_pixel(8, 6, image::Rgb([200, 30, 10]));
+
+        // lavoro abbandonato a metà (come un annullo): l'originale resta, niente temporanei
+        let mut pdf = PdfBuilder::create(&path, (210.0, 297.0)).unwrap();
+        pdf.add_page(&img).unwrap();
+        drop(pdf);
+        assert_eq!(std::fs::read(&path).unwrap(), b"PDF precedente");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "temporaneo rimasto in giro");
+
+        // lavoro completato: la destinazione viene sostituita dal nuovo PDF
+        let mut pdf = PdfBuilder::create(&path, (210.0, 297.0)).unwrap();
+        pdf.add_page(&img).unwrap();
+        pdf.finish().unwrap();
+        assert!(std::fs::read(&path).unwrap().starts_with(b"%PDF-1.4"));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "temporaneo rimasto in giro");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

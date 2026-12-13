@@ -247,6 +247,12 @@ pub fn t(it: &'static str) -> &'static str {
         "Chiudi" => "Close",
         "Chiudi la finestra a stampa eseguita" => "Close the window when printing finishes",
         "Stampa completata." => "Printing completed.",
+        "Attenzione: {} foto non incluse perché illeggibili: {}" => {
+            "Warning: {} photos were not included because they could not be read: {}"
+        }
+        "Immagine troppo grande: {}×{} px (limite {} megapixel)." => {
+            "Image too large: {}×{} px (limit {} megapixels)."
+        }
         "Stampa annullata." => "Printing cancelled.",
         "Errore: {}" => "Error: {}",
         "Nessuna stampante disponibile." => "No printer available.",

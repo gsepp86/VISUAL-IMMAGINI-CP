@@ -25,6 +25,70 @@ pub const MAX_SIDE: u32 = 8192;
 /// Lato massimo delle miniature.
 pub const THUMB_SIDE: u32 = 128;
 
+/// Limiti di decodifica: generosi per le foto vere, ma fermano i file "bomba" che dichiarano
+/// dimensioni assurde e farebbero allocare gigabyte di RAM fino a chiudere il programma.
+/// - lato 32768 px: copre panoramiche unite e medio formato (150 MP = circa 14204x10652);
+/// - 300 megapixel totali: il doppio di una foto da 150 MP, ma blocca un 32768x32768
+///   (oltre un miliardo di pixel);
+/// - 1,5 GiB di allocazione per decodifica: una foto da 150 MP occupa circa 600 MB in
+///   RGBA a 8 bit e circa 1,2 GB a 16 bit, quindi ci sta con margine.
+pub(crate) const MAX_IMAGE_SIDE: u32 = 32768;
+pub(crate) const MAX_IMAGE_PIXELS: u64 = 300_000_000;
+const MAX_DECODE_ALLOC: u64 = 1536 * 1024 * 1024;
+/// Sopra questa dimensione una decodifica è "grande": al massimo due alla volta (vedi sotto),
+/// così 6 thread con foto enormi non sommano tutta la memoria insieme.
+const BIG_IMAGE_PIXELS: u64 = 60_000_000;
+const MAX_BIG_DECODES: usize = 2;
+
+fn decode_limits() -> image::Limits {
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_IMAGE_SIDE);
+    limits.max_image_height = Some(MAX_IMAGE_SIDE);
+    limits.max_alloc = Some(MAX_DECODE_ALLOC);
+    limits
+}
+
+/// Controlla le dimensioni dichiarate nell'intestazione prima di allocare i pixel.
+/// Vale anche per i percorsi che non passano dalla crate `image` (HEIC/AVIF, JPEG XL).
+pub(crate) fn check_dimensions(w: u32, h: u32) -> Result<(), String> {
+    if w == 0 || h == 0 || w > MAX_IMAGE_SIDE || h > MAX_IMAGE_SIDE || w as u64 * h as u64 > MAX_IMAGE_PIXELS {
+        return Err(crate::i18n::fill(
+            crate::i18n::t("Immagine troppo grande: {}×{} px (limite {} megapixel)."),
+            &[w.to_string(), h.to_string(), (MAX_IMAGE_PIXELS / 1_000_000).to_string()],
+        ));
+    }
+    Ok(())
+}
+
+/// Semaforo delle decodifiche grandi: chi decodifica un'immagine sopra `BIG_IMAGE_PIXELS`
+/// tiene un permesso finché non ha finito; gli altri aspettano. Le foto normali non
+/// passano di qui e restano parallele come prima.
+static BIG_DECODES: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
+
+struct BigDecodePermit;
+
+impl Drop for BigDecodePermit {
+    fn drop(&mut self) {
+        let (lock, cv) = &BIG_DECODES;
+        let mut running = lock.lock().unwrap_or_else(|e| e.into_inner());
+        *running = running.saturating_sub(1);
+        cv.notify_one();
+    }
+}
+
+fn big_decode_permit(w: u32, h: u32) -> Option<BigDecodePermit> {
+    if w as u64 * h as u64 <= BIG_IMAGE_PIXELS {
+        return None;
+    }
+    let (lock, cv) = &BIG_DECODES;
+    let mut running = lock.lock().unwrap_or_else(|e| e.into_inner());
+    while *running >= MAX_BIG_DECODES {
+        running = cv.wait(running).unwrap_or_else(|e| e.into_inner());
+    }
+    *running += 1;
+    Some(BigDecodePermit)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     Preview,
@@ -211,7 +275,7 @@ pub fn decode(path: &Path) -> Result<DynamicImage, String> {
         .map_err(|e| format!("{e}"))?
         .with_guessed_format()
         .map_err(|e| format!("{e}"))?;
-    reader.no_limits();
+    reader.limits(decode_limits());
     decode_reader(reader)
 }
 
@@ -224,12 +288,17 @@ fn decode_raw(path: &Path) -> Result<DynamicImage, String> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(&data[s..e]))
         .with_guessed_format()
         .map_err(|e| format!("{e}"))?;
-    reader.no_limits();
+    reader.limits(decode_limits());
     decode_reader(reader)
 }
 
 fn decode_reader<R: std::io::BufRead + std::io::Seek>(reader: image::ImageReader<R>) -> Result<DynamicImage, String> {
     let mut decoder = reader.into_decoder().map_err(|e| format!("{e}"))?;
+    // dimensioni dall'intestazione, prima di allocare: il limite sui pixel totali non è
+    // esprimibile con `image::Limits`, e `max_alloc` da solo alcuni decoder lo ignorano
+    let (w, h) = decoder.dimensions();
+    check_dimensions(w, h)?;
+    let _permit = big_decode_permit(w, h);
     let orientation = decoder.orientation().ok();
     let mut img = DynamicImage::from_decoder(decoder).map_err(|e| format!("{e}"))?;
     if let Some(o) = orientation {
@@ -279,6 +348,7 @@ fn decode_jxl(path: &Path) -> Result<DynamicImage, String> {
     let render = image.render_frame(0).map_err(|e| format!("{e}"))?;
     let fb = render.image_all_channels();
     let (w, h, ch) = (fb.width() as u32, fb.height() as u32, fb.channels());
+    check_dimensions(w, h)?;
     let buf = fb.buf();
     let to8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     let mut out: Vec<u8> = Vec::with_capacity((w as usize) * (h as usize) * 4);

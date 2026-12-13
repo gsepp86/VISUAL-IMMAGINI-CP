@@ -385,6 +385,8 @@ fn main() -> eframe::Result<()> {
             .with_decorations(false)
             .with_icon(load_window_icon())
             .with_drag_and_drop(true),
+        // alla prima apertura la finestra nasce centrata, non dove decide Windows
+        centered: true,
         ..Default::default()
     };
     eframe::run_native(APP_NAME, options, Box::new(move |cc| Ok(Box::new(App::new(cc, args, print_mode)))))
@@ -1930,15 +1932,25 @@ impl App {
                         run.done = done;
                         run.total = total;
                     }
-                    print::Msg::Done => {
-                        self.print.message = match &run.pdf {
+                    print::Msg::Done { skipped } => {
+                        let mut message = match &run.pdf {
                             Some(path) => {
                                 let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
                                 i18n::fill(i18n::t("PDF salvato: {}"), &[name.to_string()])
                             }
                             None => i18n::t("Stampa completata.").to_string(),
                         };
-                        printed = run.pdf.is_none();
+                        if !skipped.is_empty() {
+                            // foto illeggibili rimaste fuori: si dice, non si finge un successo pulito
+                            message.push(' ');
+                            message.push_str(&i18n::fill(
+                                i18n::t("Attenzione: {} foto non incluse perché illeggibili: {}"),
+                                &[skipped.len().to_string(), skipped.join(", ")],
+                            ));
+                        }
+                        self.print.message = message;
+                        // con foto mancanti la finestra resta aperta, così l'avviso si legge
+                        printed = run.pdf.is_none() && skipped.is_empty();
                         finished = true;
                     }
                     print::Msg::Cancelled => {

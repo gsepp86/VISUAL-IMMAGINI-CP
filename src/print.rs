@@ -74,7 +74,9 @@ pub struct Job {
 
 pub enum Msg {
     Progress { done: usize, total: usize },
-    Done,
+    /// Finito. `skipped` sono i nomi delle foto illeggibili rimaste fuori (celle bianche):
+    /// vanno detti all'utente, non nascosti dietro un "completata".
+    Done { skipped: Vec<String> },
     Cancelled,
     Error(String),
 }
@@ -159,8 +161,8 @@ pub fn printer_default_color(_name: Option<&str>) -> Option<ColorMode> {
 /// Esegue la stampa (bloccante: va chiamata in un thread). `notify` serve a svegliare l'interfaccia.
 pub fn run(job: Job, cancel: Arc<AtomicBool>, tx: Sender<Msg>, notify: impl Fn()) {
     let msg = match run_inner(&job, &cancel, &tx, &notify) {
-        Ok(true) => Msg::Done,
-        Ok(false) => Msg::Cancelled,
+        Ok(Some(skipped)) => Msg::Done { skipped },
+        Ok(None) => Msg::Cancelled,
         Err(e) => Msg::Error(e),
     };
     let _ = tx.send(msg);
@@ -168,7 +170,7 @@ pub fn run(job: Job, cancel: Arc<AtomicBool>, tx: Sender<Msg>, notify: impl Fn()
 }
 
 #[cfg(not(windows))]
-fn run_inner(_job: &Job, _cancel: &AtomicBool, _tx: &Sender<Msg>, _notify: &dyn Fn()) -> Result<bool, String> {
+fn run_inner(_job: &Job, _cancel: &AtomicBool, _tx: &Sender<Msg>, _notify: &dyn Fn()) -> Result<Option<Vec<String>>, String> {
     Err(crate::i18n::t("La stampa è disponibile solo su Windows.").to_string())
 }
 
@@ -176,8 +178,8 @@ fn run_inner(_job: &Job, _cancel: &AtomicBool, _tx: &Sender<Msg>, _notify: &dyn 
 /// Bloccante: va chiamata in un thread. `notify` serve a svegliare l'interfaccia.
 pub fn run_pdf(job: Job, dest: PathBuf, cancel: Arc<AtomicBool>, tx: Sender<Msg>, notify: impl Fn()) {
     let msg = match run_pdf_inner(&job, &dest, &cancel, &tx, &notify) {
-        Ok(true) => Msg::Done,
-        Ok(false) => Msg::Cancelled,
+        Ok(Some(skipped)) => Msg::Done { skipped },
+        Ok(None) => Msg::Cancelled,
         Err(e) => Msg::Error(e),
     };
     let _ = tx.send(msg);
@@ -193,7 +195,7 @@ fn run_pdf_inner(
     cancel: &AtomicBool,
     tx: &Sender<Msg>,
     notify: &dyn Fn(),
-) -> Result<bool, String> {
+) -> Result<Option<Vec<String>>, String> {
     if job.items.is_empty() {
         return Err(crate::i18n::t("Nessuna immagine da stampare.").to_string());
     }
@@ -207,14 +209,14 @@ fn run_pdf_inner(
     let photo_px = job.photo_mm.map(|(w, h)| (w * px_per_mm, h * px_per_mm));
     let fail = |e: std::io::Error| crate::i18n::fill(crate::i18n::t("Impossibile creare il PDF: {}"), &[e.to_string()]);
 
+    // si scrive su un temporaneo: annullo o errore non toccano un eventuale PDF esistente
     let mut pdf = crate::pdf::PdfBuilder::create(dest, page_mm).map_err(fail)?;
     // il fronte-retro resta nel PDF: chi lo stampa lo propone come lo si è scelto qui
     pdf.set_duplex(job.duplex);
+    let mut skipped: Vec<String> = Vec::new();
     if let Some((cols, rows)) = job.poster {
         if !run_pdf_poster(job, cols, rows, (cw, ch), &mut pdf, cancel, tx, notify)? {
-            drop(pdf);
-            let _ = std::fs::remove_file(dest);
-            return Ok(false);
+            return Ok(None); // il Drop del builder cancella solo il temporaneo
         }
     } else {
         let repeat = job.repeat.max(1) as usize;
@@ -226,11 +228,9 @@ fn run_pdf_inner(
         for _ in 0..copies {
             for chunk in &pages {
                 if cancel.load(Ordering::Relaxed) {
-                    drop(pdf);
-                    let _ = std::fs::remove_file(dest);
-                    return Ok(false);
+                    return Ok(None);
                 }
-                let sheet = compose_sheet(
+                let (sheet, failed) = compose_sheet(
                     chunk,
                     cw,
                     ch,
@@ -246,7 +246,8 @@ fn run_pdf_inner(
                     job.invert,
                     job.image_place,
                     px_per_mm,
-                )?;
+                );
+                add_skipped(&mut skipped, failed);
                 pdf.add_page(&sheet).map_err(fail)?;
                 done += 1;
                 let _ = tx.send(Msg::Progress { done, total });
@@ -255,7 +256,17 @@ fn run_pdf_inner(
         }
     }
     pdf.finish().map_err(fail)?;
-    Ok(true)
+    Ok(Some(skipped))
+}
+
+/// Aggiunge i nomi delle foto illeggibili senza ripeterli (copie e ripetizioni
+/// farebbero comparire la stessa foto più volte nell'avviso).
+fn add_skipped(skipped: &mut Vec<String>, failed: Vec<String>) {
+    for name in failed {
+        if !skipped.contains(&name) {
+            skipped.push(name);
+        }
+    }
 }
 
 /// Pagine del PDF per il poster: la stessa foto distribuita su `cols` x `rows` fogli.
@@ -315,7 +326,7 @@ fn run_pdf_poster(
 }
 
 #[cfg(windows)]
-fn run_inner(job: &Job, cancel: &AtomicBool, tx: &Sender<Msg>, notify: &dyn Fn()) -> Result<bool, String> {
+fn run_inner(job: &Job, cancel: &AtomicBool, tx: &Sender<Msg>, notify: &dyn Fn()) -> Result<Option<Vec<String>>, String> {
     use crate::winprint::PrinterDc;
 
     if job.items.is_empty() {
@@ -358,20 +369,16 @@ fn run_inner(job: &Job, cancel: &AtomicBool, tx: &Sender<Msg>, notify: &dyn Fn()
     dc.start_doc("Visualizzatore Immagini CP")?;
 
     let mut done = 0usize;
+    let mut skipped: Vec<String> = Vec::new();
     // ogni copia ripete tutte le pagine nello stesso ordine
     let order: Vec<&[Item]> = (0..job.copies.max(1)).flat_map(|_| pages.iter().map(|p| p.as_slice())).collect();
     for chunk in order {
         if cancel.load(Ordering::Relaxed) {
             dc.abort_doc();
-            return Ok(false);
+            return Ok(None);
         }
-        let sheet = match compose_sheet(chunk, cw, ch, per_page, job.orientation, margin, gap, photo_px, job.tone, job.color_mode, job.color, job.rgb, job.invert, job.image_place, px_per_mm) {
-            Ok(s) => s,
-            Err(e) => {
-                dc.abort_doc();
-                return Err(e);
-            }
-        };
+        let (sheet, failed) = compose_sheet(chunk, cw, ch, per_page, job.orientation, margin, gap, photo_px, job.tone, job.color_mode, job.color, job.rgb, job.invert, job.image_place, px_per_mm);
+        add_skipped(&mut skipped, failed);
         let page_result = (|| -> Result<(), String> {
             dc.start_page()?;
             dc.draw_rgb(sheet.width() as i32, sheet.height() as i32, sheet.as_raw(), pw, ph)?;
@@ -386,7 +393,7 @@ fn run_inner(job: &Job, cancel: &AtomicBool, tx: &Sender<Msg>, notify: &dyn Fn()
         notify();
     }
     dc.end_doc();
-    Ok(true)
+    Ok(Some(skipped))
 }
 
 /// Poster: la stessa foto distribuita su cols x rows fogli, uno per posizione, in ordine di lettura.
@@ -402,7 +409,7 @@ fn run_poster(
     cancel: &AtomicBool,
     tx: &Sender<Msg>,
     notify: &dyn Fn(),
-) -> Result<bool, String> {
+) -> Result<Option<Vec<String>>, String> {
     let Some((path, rot, crop)) = job.items.first().cloned() else {
         return Err(crate::i18n::t("Nessuna immagine da stampare.").to_string());
     };
@@ -435,7 +442,7 @@ fn run_poster(
             for col in 0..cols {
                 if cancel.load(Ordering::Relaxed) {
                     dc.abort_doc();
-                    return Ok(false);
+                    return Ok(None);
                 }
                 let sheet = poster_tile(&img, place, col * cw, row * ch, cw, ch, &lut, adj, gray);
                 let page_result = (|| -> Result<(), String> {
@@ -454,7 +461,7 @@ fn run_poster(
         }
     }
     dc.end_doc();
-    Ok(true)
+    Ok(Some(Vec::new())) // poster: una sola foto, se è illeggibile il lavoro fallisce prima
 }
 
 /// Parte del poster che cade in un foglio. `place` è la foto nel poster, (tx, ty) l'angolo del foglio.
@@ -495,7 +502,9 @@ fn poster_tile(
 }
 
 /// Compone una pagina intera (RGB) di dimensioni esatte `cw` x `ch`.
-/// Le celle senza immagine (ultima pagina o file illeggibili) restano bianche.
+/// Le celle senza immagine (ultima pagina o file illeggibili) restano bianche, ma i nomi
+/// delle foto illeggibili vengono restituiti insieme alla pagina: chi chiama li riporta
+/// all'utente invece di dichiarare un successo pulito con buchi bianchi sulla carta.
 #[cfg_attr(not(windows), allow(dead_code))]
 #[allow(clippy::too_many_arguments)]
 pub fn compose_sheet(
@@ -514,7 +523,7 @@ pub fn compose_sheet(
     invert: bool,
     image_place: Option<(f32, f32, f32)>,
     px_per_mm: f32,
-) -> Result<RgbImage, String> {
+) -> (RgbImage, Vec<String>) {
     // posizionamento manuale: una sola foto, quindi si decodifica a piena risoluzione,
     // così la dimensione in millimetri è la stessa dell'anteprima
     let manual = image_place.filter(|_| chunk.len() == 1);
@@ -562,7 +571,14 @@ pub fn compose_sheet(
     // con il posizionamento manuale la pagina composta ha il verso scelto: se il foglio del
     // driver è nell'altro verso, la pagina viene ruotata alla fine
     let mut sheet = RgbaImage::from_pixel(pw as u32, ph as u32, image::Rgba([255, 255, 255, 255]));
+    let mut failed: Vec<String> = Vec::new();
     for (i, (img, cell)) in decoded.into_iter().zip(cells.iter()).enumerate() {
+        if img.is_err() {
+            if let Some((path, _, _)) = chunk.get(i) {
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
+                failed.push(name);
+            }
+        }
         if let Ok(img) = img {
             let (turn, r) = if let (Some((ox, oy, zoom)), 0) = (manual, i) {
                 (
@@ -594,9 +610,9 @@ pub fn compose_sheet(
     // il driver ha il foglio nel verso opposto a quello scelto: si ruota la pagina composta,
     // così l'immagine posizionata a mano resta dove la mostra l'anteprima
     if turned {
-        return Ok(image::imageops::rotate90(&sheet));
+        return (image::imageops::rotate90(&sheet), failed);
     }
-    Ok(sheet)
+    (sheet, failed)
 }
 
 /// Luminanza (scala di grigi) di un pixel.
@@ -719,7 +735,34 @@ mod tests {
             Some((0.0, 0.0, 1.0)),
             px_per_mm,
         )
-        .unwrap()
+        .0
+    }
+
+    /// Una foto illeggibile non deve sparire in silenzio: la cella resta bianca ma il
+    /// nome del file viene restituito, così il messaggio finale può avvisare l'utente.
+    #[test]
+    fn unreadable_photo_is_reported_not_silent() {
+        let missing = std::env::temp_dir().join("vicp_tests").join("non_esiste_piu.jpg");
+        let good = red_photo("rossa_ok.png", 100, 80);
+        let (sheet, failed) = compose_sheet(
+            &[(good, 0u8, None), (missing, 0u8, None)],
+            800,
+            600,
+            2,
+            Orientation::Portrait,
+            40,
+            20,
+            None,
+            (0.0, 0.0),
+            ColorMode::Color,
+            (0.0, 0.0),
+            (0.0, 0.0, 0.0),
+            false,
+            None,
+            10.0,
+        );
+        assert_eq!(failed, vec!["non_esiste_piu.jpg".to_string()]);
+        assert_eq!((sheet.width(), sheet.height()), (800, 600));
     }
 
     #[test]

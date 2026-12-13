@@ -52,6 +52,8 @@ pub fn decode(path: &Path) -> Result<(u32, u32, Vec<u8>), String> {
         let frame = decoder.GetFrame(0).map_err(err)?;
         let (mut w, mut h) = (0u32, 0u32);
         frame.GetSize(&mut w, &mut h).map_err(err)?;
+        // stessi limiti degli altri formati, prima di allocare il buffer dei pixel
+        crate::loader::check_dimensions(w, h)?;
         let converter = factory.CreateFormatConverter().map_err(err)?;
         converter
             .Initialize(
