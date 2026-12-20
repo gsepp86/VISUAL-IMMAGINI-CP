@@ -1,5 +1,9 @@
 # Visualizzatore Immagini CP
 
+## Anteprima
+
+![Interfaccia del Visualizzatore Immagini CP](docs/screenshots/interfaccia.png)
+
 Lettore immagini opensource creato da Peppe CP in collaborazione con IA.
 
 Semplice come il Visualizzatore foto di Windows 7, ma moderno e veloce. Scritto in Rust.
