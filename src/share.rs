@@ -118,7 +118,7 @@ mod windows_share {
                 let request = args.Request()?;
                 let data = request.Data()?;
                 data.Properties()?.SetTitle(&HSTRING::from(title.as_str()))?;
-                let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(&path))?.get()?;
+                let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(path.as_path()))?.get()?;
                 let item: IStorageItem = file.cast()?;
                 data.SetStorageItems(&IIterable::<IStorageItem>::try_from(vec![Some(item)])?)?;
                 Ok(())
