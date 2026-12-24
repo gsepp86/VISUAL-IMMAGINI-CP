@@ -84,7 +84,6 @@ mod windows_share {
 
     use windows::ApplicationModel::DataTransfer::{DataRequestedEventArgs, DataTransferManager};
     use windows::Foundation::Collections::IIterable;
-    use windows::Foundation::EventRegistrationToken;
     use windows::Foundation::TypedEventHandler;
     use windows::Storage::{IStorageItem, StorageFile};
     use windows::Win32::UI::Shell::IDataTransferManagerInterop;
@@ -94,7 +93,7 @@ mod windows_share {
     thread_local! {
         /// Gestore e registrazione correnti: il DataTransferManager è della finestra,
         /// registrare un gestore a ogni condivisione li accumulerebbe.
-        static CURRENT: RefCell<Option<(DataTransferManager, EventRegistrationToken)>> = const { RefCell::new(None) };
+        static CURRENT: RefCell<Option<(DataTransferManager, i64)>> = const { RefCell::new(None) };
     }
 
     pub fn share(path: &Path) -> Result<(), String> {
