@@ -1,6 +1,6 @@
 [package]
 name = "visualizzatore-immagini-cp"
-version = "3.7.2"
+version = "3.8.0"
 edition = "2021"
 authors = ["Peppe CP"]
 description = "Visualizzatore Immagini CP - lettore immagini opensource creato da Peppe CP in collaborazione con IA"
@@ -19,15 +19,23 @@ image = { version = "0.25", default-features = false, features = [
 ] }
 # Finestre native "Apri file"
 rfd = "0.15"
+# Appunti di sistema: copia immagine vera e copia file (menu File)
+arboard = "3"
 # SVG (opzionale: se dà problemi si può togliere con --no-default-features)
 resvg = { version = "0.45", default-features = false, optional = true }
 
 # JPEG XL: decoder Rust puro, nessuna DLL
 jxl-oxide = { version = "0.12", default-features = false, optional = true }
 
+# Pannello di condivisione di macOS (menu File > Condividi)
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSGeometry", "NSObject", "NSString", "NSURL"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSSharingService", "NSView", "NSWindow"] }
+
 # HEIC / AVIF tramite i codec di Windows (WIC)
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.58", optional = true, features = ["Win32_Foundation", "Win32_Graphics_Imaging", "Win32_System_Com"] }
+windows = { version = "0.58", optional = true, features = ["Win32_Foundation", "Win32_Graphics_Imaging", "Win32_System_Com", "ApplicationModel_DataTransfer", "Foundation", "Foundation_Collections", "Storage", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [features]
 default = ["svg", "jxl", "wic"]

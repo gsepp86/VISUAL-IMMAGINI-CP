@@ -10,6 +10,7 @@ mod print;
 mod print_queue;
 #[cfg(all(windows, feature = "wic"))]
 mod wic;
+mod share;
 mod util;
 #[cfg(any(windows, force_win_ffi))]
 mod winprint;
@@ -295,6 +296,8 @@ enum Act {
     SaveCropCopy,
     ShowSettings,
     OpenWith,
+    CopyImage,
+    Share,
     Quit,
 }
 
@@ -344,6 +347,11 @@ struct App {
     zoom_text: String,
     meta_cache: (PathBuf, u64),
     last_title: String,
+    /// appunti di sistema, tenuti vivi: su Linux il contenuto copiato è ospitato
+    /// da chi lo ha messo negli appunti e sparirebbe chiudendoli subito
+    clipboard: Option<arboard::Clipboard>,
+    /// messaggio breve per l'utente (copia/condivisione), nella barra di stato
+    notice: String,
 }
 
 // ---------------------------------------------------------------------------
@@ -488,6 +496,8 @@ impl App {
             print_tex: HashMap::new(),
             zoom_text: String::new(),
             meta_cache: (PathBuf::new(), 0),
+            clipboard: None,
+            notice: String::new(),
             last_title: String::new(),
         };
         // ritagli mantenuti dalla sessione precedente
@@ -683,6 +693,8 @@ impl App {
                 Act::SaveCropCopy => self.save_crop_copy(),
                 Act::ShowSettings => self.show_settings = true,
                 Act::OpenWith => self.open_with(),
+                Act::CopyImage => self.copy_image(),
+                Act::Share => self.share_image(),
                 Act::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             }
         }
@@ -1152,13 +1164,14 @@ impl App {
             }
         }
 
-        let (open, close_tab, print_all, print, fullscreen_key) = ctx.input_mut(|i| {
+        let (open, close_tab, print_all, print, fullscreen_key, copy_key) = ctx.input_mut(|i| {
             (
                 i.consume_key(egui::Modifiers::CTRL, egui::Key::O),
                 i.consume_key(egui::Modifiers::CTRL, egui::Key::W),
                 i.consume_key(egui::Modifiers { ctrl: true, shift: true, ..Default::default() }, egui::Key::P),
                 i.consume_key(egui::Modifiers::CTRL, egui::Key::P),
                 i.consume_key(egui::Modifiers::NONE, egui::Key::F11),
+                i.consume_key(egui::Modifiers::CTRL, egui::Key::C),
             )
         });
         if open {
@@ -1174,6 +1187,9 @@ impl App {
         }
         if fullscreen_key {
             self.acts.push(Act::Fullscreen);
+        }
+        if copy_key && !self.tabs.is_empty() {
+            self.acts.push(Act::CopyImage);
         }
 
         if self.tabs.is_empty() {
@@ -1348,6 +1364,12 @@ impl App {
             let crop_here = self.current_path().is_some_and(|p| self.crops.contains_key(&p));
             if menu_item(ui, i18n::t("Salva ritaglio come copia…"), "", crop_here) {
                 self.acts.push(Act::SaveCropCopy);
+            }
+            if menu_item(ui, i18n::t("Copia immagine"), "Ctrl+C", has_tabs) {
+                self.acts.push(Act::CopyImage);
+            }
+            if menu_item(ui, i18n::t("Condividi"), "", has_tabs) {
+                self.acts.push(Act::Share);
             }
             ui.separator();
             if menu_item(ui, i18n::t("Stampa…"), "Ctrl+P", has_tabs) {
@@ -1658,6 +1680,7 @@ impl App {
             ],
         );
         let text = if self.crops.contains_key(&path) { format!("{}   •   {}", text, i18n::t("ritagliata")) } else { text };
+        let text = if self.notice.is_empty() { text } else { format!("{}   •   {}", text, self.notice) };
         egui::TopBottomPanel::bottom("status").exact_height(26.0).frame(egui::Frame::default().fill(col::bar())).show(ctx, |ui| {
             ui.horizontal_centered(|ui| {
                 ui.add_space(12.0);
@@ -1752,6 +1775,31 @@ impl App {
     // ----- finestre: Info e Stampa ---------------------------------------------
 
     /// Apre la foto con il programma scelto da Windows (finestra "Apri con"), per modificarla.
+
+    /// Copia l'immagine corrente negli appunti come immagine vera (menu File).
+    fn copy_image(&mut self) {
+        let Some(path) = self.current_path() else { return };
+        let rot = self.rotations.get(&path).copied().unwrap_or(0);
+        let crop = self.crops.get(&path).copied();
+        self.notice = match share::copy_image(&mut self.clipboard, &path, rot, crop) {
+            Ok(()) => i18n::t("Immagine copiata negli appunti.").to_string(),
+            Err(e) => i18n::fill(i18n::t("Copia non riuscita: {}"), &[e]),
+        };
+    }
+
+    /// Condivide il file corrente (menu File): finestra di condivisione del
+    /// sistema su Windows e macOS; su Linux copia il file negli appunti.
+    fn share_image(&mut self) {
+        let Some(path) = self.current_path() else { return };
+        self.notice = match share::share_file(&mut self.clipboard, &path) {
+            Ok(share::Shared::System) => i18n::t("Finestra di condivisione aperta.").to_string(),
+            Ok(share::Shared::FileCopied) => {
+                i18n::t("File copiato negli appunti: incollalo dove vuoi condividerlo.").to_string()
+            }
+            Err(e) => i18n::fill(i18n::t("Condivisione non riuscita: {}"), &[e]),
+        };
+    }
+
     fn open_with(&mut self) {
         let Some(path) = self.current_path() else { return };
         #[cfg(windows)]
@@ -2049,6 +2097,8 @@ impl App {
             } else {
                 None
             },
+            fill_page: self.print.photo == PhotoFmt::Fill && !self.print.poster,
+            custom_overflow: self.print.photo == PhotoFmt::Custom && !self.print.poster,
         };
         Some((job, total))
     }
@@ -2374,6 +2424,8 @@ fn print_contents_ui(
                     ui.label(egui::RichText::new(i18n::t("Dimensione foto")).strong());
                     let photo_before = p.photo;
                     ui.radio_value(&mut p.photo, PhotoFmt::Page, PhotoFmt::Page.label());
+                    ui.radio_value(&mut p.photo, PhotoFmt::Fill, PhotoFmt::Fill.label())
+                        .on_hover_text(i18n::t("Copre tutto il foglio fino ai margini della stampante, tagliando la parte in eccesso"));
                     ui.horizontal_wrapped(|ui| {
                         ui.radio_value(&mut p.photo, PhotoFmt::Cm10x15, i18n::t("10×15 cm"));
                         ui.radio_value(&mut p.photo, PhotoFmt::Cm13x18, i18n::t("13×18 cm"));
@@ -2387,8 +2439,12 @@ fn print_contents_ui(
                             ui.add(egui::DragValue::new(&mut p.custom_cm.1).range(1.0..=60.0).speed(0.1).suffix(" cm"));
                         });
                     }
-                    if p.photo != photo_before && p.photo == PhotoFmt::Page {
+                    if p.photo != photo_before && (p.photo == PhotoFmt::Page || p.photo == PhotoFmt::Fill) {
+                        // misure massime: margine al minimo che la stampante permette
                         p.margin_mm = p.printer_margin_mm.min(30.0);
+                    }
+                    if p.photo != photo_before && p.photo == PhotoFmt::Fill {
+                        p.manual_place = false;
                     }
                     if p.photo != photo_before && p.photo != PhotoFmt::Custom {
                         p.img_turn = 0;
@@ -2533,6 +2589,8 @@ fn print_contents_ui(
                     p.inner_margin_mm(),
                     p.gap_mm,
                     p.photo.mm(p.custom_cm),
+                    p.photo == PhotoFmt::Fill,
+                    p.photo == PhotoFmt::Custom,
                     manual,
                     p.image_turn(),
                     &mut p.img_offset_mm,
@@ -2931,6 +2989,7 @@ fn print_prefs(p: &PrintUi) -> Vec<(&'static str, String)> {
     };
     let formato = match p.photo {
         PhotoFmt::Page => "pagina",
+        PhotoFmt::Fill => "riempi",
         PhotoFmt::Cm10x15 => "10x15",
         PhotoFmt::Cm13x18 => "13x18",
         PhotoFmt::Custom => "personalizzato",
@@ -3023,6 +3082,7 @@ fn load_print_prefs(p: &mut PrintUi) {
         p.gap_mm = v.clamp(0.0, 20.0);
     }
     p.photo = match setting(&map, "stampa.formato") {
+        Some("riempi") => PhotoFmt::Fill,
         Some("10x15") => PhotoFmt::Cm10x15,
         Some("13x18") => PhotoFmt::Cm13x18,
         Some("personalizzato") => PhotoFmt::Custom,
@@ -3190,6 +3250,8 @@ fn draw_page_preview(
     margin_mm: f32,
     gap_mm: f32,
     photo: Option<(f32, f32)>,
+    fill_page: bool,
+    custom_overflow: bool,
     manual: bool,
     turn: u8,
     offset_mm: &mut (f32, f32),
@@ -3233,9 +3295,10 @@ fn draw_page_preview(
             let img_h_mm = fh as f32 / util::NATURAL_DPI * 25.4;
             let zw = img_w_mm * *zoom;
             let zh = img_h_mm * *zoom;
-            // margine + spostamento, trattenuto dentro il foglio come nella stampa
-            let x_mm = (margin_mm + offset_mm.0).clamp(0.0, (pw_mm - zw).max(0.0));
-            let y_mm = (margin_mm + offset_mm.1).clamp(0.0, (ph_mm - zh).max(0.0));
+            // margine + spostamento: l'immagine può uscire dal foglio, l'anteprima
+            // (ritagliata sul foglio) mostra solo la parte che verrà stampata
+            let x_mm = margin_mm + offset_mm.0;
+            let y_mm = margin_mm + offset_mm.1;
             let shown = Rect::from_min_size(
                 rect.min + vec2(x_mm * s, y_mm * s),
                 vec2(zw * s, zh * s),
@@ -3269,7 +3332,13 @@ fn draw_page_preview(
     for (i, cell) in cells.iter().enumerate() {
         let Some(it) = items.get(i) else { break };
         let (fw, fh) = it.cropped();
-        let (turn, r) = util::place_photo(*cell, fw, fh, photo_u);
+        let (turn, r) = if fill_page {
+            util::place_photo_fill(*cell, fw, fh)
+        } else if custom_overflow {
+            util::place_photo_custom(*cell, fw, fh, photo_u)
+        } else {
+            util::place_photo(*cell, fw, fh, photo_u)
+        };
         let shown = Rect::from_min_size(
             rect.min + vec2(r.x as f32 * k, r.y as f32 * k),
             vec2(r.w as f32 * k, r.h as f32 * k),
@@ -3280,11 +3349,12 @@ fn draw_page_preview(
                 let full_size = vec2(shown.width() / (c[2] - c[0]), shown.height() / (c[3] - c[1]));
                 let origin = shown.min - vec2(c[0] * full_size.x, c[1] * full_size.y);
                 let full_rect = Rect::from_min_size(origin, full_size);
-                let clipped = painter.with_clip_rect(shown);
+                // l'immagine può uscire dal foglio: si vede solo la parte che verrà stampata
+                let clipped = painter.with_clip_rect(shown.intersect(rect));
                 paint_image(&clipped, tex, full_rect.center(), full_size, rot);
             }
             None => {
-                painter.rect_filled(shown, 0.0, Color32::from_rgb(150, 178, 215));
+                painter.with_clip_rect(rect).rect_filled(shown, 0.0, Color32::from_rgb(150, 178, 215));
             }
         }
     }
@@ -3345,6 +3415,7 @@ fn rot_cw(c: [f32; 4]) -> [f32; 4] {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PhotoFmt {
     Page,
+    Fill,
     Cm10x15,
     Cm13x18,
     Custom,
@@ -3355,6 +3426,7 @@ impl PhotoFmt {
     fn mm(self, custom_cm: (f32, f32)) -> Option<(f32, f32)> {
         match self {
             PhotoFmt::Page => None,
+            PhotoFmt::Fill => None,
             PhotoFmt::Cm10x15 => Some((100.0, 150.0)),
             PhotoFmt::Cm13x18 => Some((130.0, 180.0)),
             PhotoFmt::Custom => Some((custom_cm.0 * 10.0, custom_cm.1 * 10.0)),
@@ -3363,6 +3435,7 @@ impl PhotoFmt {
     fn label(self) -> &'static str {
         match self {
             PhotoFmt::Page => i18n::t("Adatta al foglio (massimo ingrandimento)"),
+            PhotoFmt::Fill => i18n::t("Riempi foglio (taglia l'eccesso)"),
             PhotoFmt::Cm10x15 => i18n::t("10×15 cm (in proporzione)"),
             PhotoFmt::Cm13x18 => i18n::t("13×18 cm (in proporzione)"),
             PhotoFmt::Custom => i18n::t("Personalizzato (in proporzione)"),

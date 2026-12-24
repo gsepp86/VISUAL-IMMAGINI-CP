@@ -42,6 +42,15 @@ pub fn t(it: &'static str) -> &'static str {
         "Apri con… (per modificare)" => "Open with… (to edit)",
         "Chiudi scheda" => "Close tab",
         "Salva ritaglio come copia…" => "Save crop as copy…",
+        "Copia immagine" => "Copy image",
+        "Condividi" => "Share",
+        "Immagine copiata negli appunti." => "Image copied to the clipboard.",
+        "Copia non riuscita: {}" => "Copy failed: {}",
+        "Finestra di condivisione aperta." => "Share window opened.",
+        "File copiato negli appunti: incollalo dove vuoi condividerlo." => {
+            "File copied to the clipboard: paste it wherever you want to share it."
+        }
+        "Condivisione non riuscita: {}" => "Sharing failed: {}",
         "Stampa…" => "Print…",
         "Stampa tutto…" => "Print all…",
         "Imposta come programma predefinito…" => "Set as default program…",
@@ -175,6 +184,10 @@ pub fn t(it: &'static str) -> &'static str {
         "Spazio tra le foto (mm)" => "Space between photos (mm)",
         "Dimensione foto" => "Photo size",
         "Adatta al foglio (massimo ingrandimento)" => "Fit the sheet (maximum enlargement)",
+        "Riempi foglio (taglia l'eccesso)" => "Fill the sheet (crop the excess)",
+        "Copre tutto il foglio fino ai margini della stampante, tagliando la parte in eccesso" => {
+            "Covers the whole sheet up to the printer margins, cropping the excess"
+        }
         "10×15 cm (in proporzione)" => "10×15 cm (proportional)",
         "13×18 cm (in proporzione)" => "13×18 cm (proportional)",
         "Personalizzato (in proporzione)" => "Custom (proportional)",

@@ -70,6 +70,10 @@ pub struct Job {
     pub page_mm: (f32, f32),
     /// posizionamento manuale dell'immagine: Some((offset_x_mm, offset_y_mm, zoom)) per una sola foto per pagina; None = automatico
     pub image_place: Option<(f32, f32, f32)>,
+    /// riempi foglio: l'immagine copre tutta l'area stampabile tagliando l'eccesso
+    pub fill_page: bool,
+    /// formato personalizzato: la misura scelta vale anche oltre il foglio (tagliata)
+    pub custom_overflow: bool,
 }
 
 pub enum Msg {
@@ -246,6 +250,8 @@ fn run_pdf_inner(
                     job.invert,
                     job.image_place,
                     px_per_mm,
+                    job.fill_page,
+                    job.custom_overflow,
                 );
                 add_skipped(&mut skipped, failed);
                 pdf.add_page(&sheet).map_err(fail)?;
@@ -377,7 +383,7 @@ fn run_inner(job: &Job, cancel: &AtomicBool, tx: &Sender<Msg>, notify: &dyn Fn()
             dc.abort_doc();
             return Ok(None);
         }
-        let (sheet, failed) = compose_sheet(chunk, cw, ch, per_page, job.orientation, margin, gap, photo_px, job.tone, job.color_mode, job.color, job.rgb, job.invert, job.image_place, px_per_mm);
+        let (sheet, failed) = compose_sheet(chunk, cw, ch, per_page, job.orientation, margin, gap, photo_px, job.tone, job.color_mode, job.color, job.rgb, job.invert, job.image_place, px_per_mm, job.fill_page, job.custom_overflow);
         add_skipped(&mut skipped, failed);
         let page_result = (|| -> Result<(), String> {
             dc.start_page()?;
@@ -523,6 +529,8 @@ pub fn compose_sheet(
     invert: bool,
     image_place: Option<(f32, f32, f32)>,
     px_per_mm: f32,
+    fill_page: bool,
+    custom_overflow: bool,
 ) -> (RgbImage, Vec<String>) {
     // posizionamento manuale: una sola foto, quindi si decodifica a piena risoluzione,
     // così la dimensione in millimetri è la stessa dell'anteprima
@@ -585,13 +593,33 @@ pub fn compose_sheet(
                     false,
                     util::manual_rect(img.width(), img.height(), px_per_mm, margin, (ox, oy), zoom, (pw, ph)),
                 )
+            } else if fill_page {
+                // riempi foglio: copre tutta la cella, l'eccesso viene tagliato
+                util::place_photo_fill(*cell, img.width(), img.height())
+            } else if custom_overflow {
+                // formato personalizzato anche oltre il foglio, centrato e tagliato
+                util::place_photo_custom(*cell, img.width(), img.height(), photo_px)
             } else {
                 // ogni foto sceglie il verso che la fa stare più grande nella cella
                 util::place_photo(*cell, img.width(), img.height(), photo_px)
             };
             let img = if turn { img.rotate90() } else { img };
+            // solo la parte che cade sul foglio: il resto (ingrandimento oltre il
+            // foglio, riempi foglio, formato personalizzato grande) viene tagliato,
+            // senza comporre in memoria l'immagine intera ingrandita
+            let (x0, y0) = (r.x.max(0), r.y.max(0));
+            let (x1, y1) = ((r.x + r.w).min(pw), (r.y + r.h).min(ph));
+            if x1 <= x0 || y1 <= y0 || r.w <= 0 || r.h <= 0 {
+                continue;
+            }
+            let (iw, ih) = (img.width() as f64, img.height() as f64);
+            let sx0 = (((x0 - r.x) as f64 / r.w as f64) * iw).floor().clamp(0.0, iw - 1.0) as u32;
+            let sy0 = (((y0 - r.y) as f64 / r.h as f64) * ih).floor().clamp(0.0, ih - 1.0) as u32;
+            let sx1 = (((x1 - r.x) as f64 / r.w as f64) * iw).ceil().clamp(sx0 as f64 + 1.0, iw) as u32;
+            let sy1 = (((y1 - r.y) as f64 / r.h as f64) * ih).ceil().clamp(sy0 as f64 + 1.0, ih) as u32;
+            let img = img.crop_imm(sx0, sy0, sx1 - sx0, sy1 - sy0);
             let gray = want_gray(color_mode, &img.thumbnail(128, 128).to_rgb8());
-            let mut small = img.resize_exact(r.w as u32, r.h as u32, FilterType::Lanczos3).to_rgba8();
+            let mut small = img.resize_exact((x1 - x0) as u32, (y1 - y0) as u32, FilterType::Lanczos3).to_rgba8();
             for px in small.pixels_mut() {
                 let [r, g, b, a] = px.0;
                 let (r, g, b) = (lut[r as usize], lut[g as usize], lut[b as usize]);
@@ -603,7 +631,7 @@ pub fn compose_sheet(
                     [r, g, b, a]
                 };
             }
-            imageops::overlay(&mut sheet, &small, r.x as i64, r.y as i64);
+            imageops::overlay(&mut sheet, &small, x0 as i64, y0 as i64);
         }
     }
     let sheet = DynamicImage::ImageRgba8(sheet).to_rgb8();
@@ -734,6 +762,8 @@ mod tests {
             false,
             Some((0.0, 0.0, 1.0)),
             px_per_mm,
+            false,
+            false,
         )
         .0
     }
@@ -760,6 +790,8 @@ mod tests {
             false,
             None,
             10.0,
+            false,
+            false,
         );
         assert_eq!(failed, vec!["non_esiste_piu.jpg".to_string()]);
         assert_eq!((sheet.width(), sheet.height()), (800, 600));
@@ -808,5 +840,33 @@ mod tests {
         assert_eq!((sheet.width(), sheet.height()), (cw as u32, ch as u32));
         assert!(is_red(&sheet, 80, 80));
         assert!(is_white(&sheet, cw - 80, 80));
+    }
+
+    #[test]
+    fn fill_sheet_square_photo_covers_whole_a4() {
+        // foto quadrata, A4 verticale a 10 px/mm, riempi foglio: nessun bianco
+        // ai bordi, l'eccesso sopra/sotto è tagliato
+        let photo = red_photo("rossa_quadrata_riempi.png", 400, 400);
+        let (sheet, _) = compose_sheet(
+            &[(photo, 0u8, None)], 2100, 2970, 1, Orientation::Portrait, 0, 0, None,
+            (0.0, 0.0), ColorMode::Color, (0.0, 0.0), (0.0, 0.0, 0.0), false, None, 10.0, true, false,
+        );
+        for (x, y) in [(0, 0), (2099, 0), (0, 2969), (2099, 2969), (1050, 1485)] {
+            assert!(is_red(&sheet, x, y), "bianco a {x},{y}");
+        }
+    }
+
+    #[test]
+    fn manual_zoom_beyond_sheet_prints_the_chosen_part() {
+        // foto 300x150 px a 10 px/mm (dimensione naturale 25,4x12,7 mm), zoom 20x:
+        // molto più grande del foglio; spostata in negativo si stampa la parte scelta
+        let photo = red_photo("rossa_zoom_oltre.png", 300, 150);
+        let (sheet, _) = compose_sheet(
+            &[(photo, 0u8, None)], 2100, 2970, 1, Orientation::Portrait, 0, 0, None,
+            (0.0, 0.0), ColorMode::Color, (0.0, 0.0), (0.0, 0.0, 0.0), false,
+            Some((-100.0, -50.0, 20.0)), 10.0, false, false,
+        );
+        assert!(is_red(&sheet, 0, 0));
+        assert!(is_red(&sheet, 2099, 2969));
     }
 }

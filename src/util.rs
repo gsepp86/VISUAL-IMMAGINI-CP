@@ -243,6 +243,77 @@ pub fn fit_rect(img_w: u32, img_h: u32, cell: RectI) -> RectI {
     RectI { x: cell.x + (cell.w - w) / 2, y: cell.y + (cell.h - h) / 2, w, h }
 }
 
+
+/// Rettangolo che riempie tutta la cella tagliando l'eccesso (come la stampa del
+/// visualizzatore immagini di Windows): scala massima tra larghezza e altezza,
+/// immagine centrata, la parte fuori dalla cella viene tagliata in stampa.
+pub fn fill_rect(img_w: u32, img_h: u32, cell: RectI) -> RectI {
+    if img_w == 0 || img_h == 0 || cell.w <= 0 || cell.h <= 0 {
+        return RectI { x: cell.x, y: cell.y, w: 1, h: 1 };
+    }
+    let s = (cell.w as f64 / img_w as f64).max(cell.h as f64 / img_h as f64);
+    let w = ((img_w as f64 * s).ceil() as i32).max(cell.w);
+    let h = ((img_h as f64 * s).ceil() as i32).max(cell.h);
+    RectI { x: cell.x + (cell.w - w) / 2, y: cell.y + (cell.h - h) / 2, w, h }
+}
+
+/// Come `place_photo`, ma l'immagine riempie la cella tagliando l'eccesso.
+/// Sceglie il verso che taglia meno (parte visibile più grande).
+pub fn place_photo_fill(cell: RectI, w: u32, h: u32) -> (bool, RectI) {
+    let normal = fill_rect(w, h, cell);
+    let turned = fill_rect(h, w, cell);
+    let visible = |r: &RectI| (cell.w as f64 * cell.h as f64) / (r.w as f64 * r.h as f64);
+    if visible(&turned) > visible(&normal) + f64::EPSILON {
+        (true, turned)
+    } else {
+        (false, normal)
+    }
+}
+
+/// Rettangolo con le proporzioni dell'immagine centrato nella cella, senza
+/// rimpicciolirlo per farlo stare dentro: può uscire dalla cella (verrà tagliato).
+fn fit_rect_overflow(img_w: u32, img_h: u32, cell: RectI) -> RectI {
+    if img_w == 0 || img_h == 0 || cell.w <= 0 || cell.h <= 0 {
+        return RectI { x: cell.x, y: cell.y, w: 1, h: 1 };
+    }
+    let s = (cell.w as f64 / img_w as f64).min(cell.h as f64 / img_h as f64);
+    let w = ((img_w as f64 * s).round() as i32).max(1);
+    let h = ((img_h as f64 * s).round() as i32).max(1);
+    RectI { x: cell.x + (cell.w - w) / 2, y: cell.y + (cell.h - h) / 2, w, h }
+}
+
+/// Come `place_photo` con formato personalizzato: la misura scelta vale anche se
+/// supera il foglio; l'immagine è centrata e la parte fuori viene tagliata.
+pub fn place_photo_custom(cell: RectI, w: u32, h: u32, photo: Option<(f32, f32)>) -> (bool, RectI) {
+    let place = |w: u32, h: u32| -> RectI {
+        let slot = match photo {
+            Some((tw, th)) => photo_slot_overflow(cell, w, h, tw, th),
+            None => cell,
+        };
+        fit_rect_overflow(w, h, slot)
+    };
+    let normal = place(w, h);
+    let turned = place(h, w);
+    let area = |r: &RectI| r.w as i64 * r.h as i64;
+    if area(&turned) > area(&normal) {
+        (true, turned)
+    } else {
+        (false, normal)
+    }
+}
+
+/// Come `photo_slot`, ma senza ridurre il formato per farlo stare nella cella:
+/// un formato personalizzato più grande del foglio resta della sua misura.
+fn photo_slot_overflow(cell: RectI, img_w: u32, img_h: u32, tw: f32, th: f32) -> RectI {
+    if img_w == 0 || img_h == 0 || tw <= 0.0 || th <= 0.0 || cell.w <= 0 || cell.h <= 0 {
+        return cell;
+    }
+    let (tw, th) = if (img_w > img_h) != (tw > th) { (th, tw) } else { (tw, th) };
+    let w = (tw.round() as i32).max(1);
+    let h = (th.round() as i32).max(1);
+    RectI { x: cell.x + (cell.w - w) / 2, y: cell.y + (cell.h - h) / 2, w, h }
+}
+
 /// Celle della pagina nell'orientamento della stampante: stessa geometria per stampa e anteprima.
 /// `landscape` = foglio composto in orizzontale; se la stampante è girata, le celle vengono ruotate.
 pub fn page_cells(cw: i32, ch: i32, per_page: usize, landscape: bool, margin: i32, gap: i32) -> Vec<RectI> {
@@ -380,7 +451,10 @@ pub const NATURAL_DPI: f32 = 300.0;
 
 /// Rettangolo della foto con posizionamento manuale, nella stessa unità della pagina.
 /// `px_per_mm` = pixel del foglio per millimetro; la foto ha la sua dimensione naturale
-/// (`NATURAL_DPI`) per lo `zoom`. Margine e spostamento sono in mm. Il rettangolo resta nel foglio.
+/// (`NATURAL_DPI`) per lo `zoom`. Margine e spostamento sono in mm. Il rettangolo può
+/// uscire dal foglio (ingrandimento oltre il foglio): la parte fuori viene tagliata in
+/// stampa e l'anteprima mostra solo la parte che resta sul foglio. Lo spostamento è
+/// limitato solo a lasciare almeno un pixel dell'immagine sul foglio.
 pub fn manual_rect(
     img_w: u32,
     img_h: u32,
@@ -393,13 +467,13 @@ pub fn manual_rect(
     // pixel della foto -> pixel della pagina: mm = px / NATURAL_DPI * 25.4
     let k = (px_per_mm * 25.4 / NATURAL_DPI).max(0.0);
     let z = zoom.max(0.01);
-    let w = (((img_w as f32) * k * z).round() as i32).clamp(1, page.0.max(1));
-    let h = (((img_h as f32) * k * z).round() as i32).clamp(1, page.1.max(1));
+    let w = (((img_w as f32) * k * z).round() as i32).max(1);
+    let h = (((img_h as f32) * k * z).round() as i32).max(1);
     let x = (margin as f32 + offset_mm.0 * px_per_mm).round() as i32;
     let y = (margin as f32 + offset_mm.1 * px_per_mm).round() as i32;
     RectI {
-        x: x.clamp(0, (page.0 - w).max(0)),
-        y: y.clamp(0, (page.1 - h).max(0)),
+        x: x.clamp(-(w - 1), (page.0 - 1).max(0)),
+        y: y.clamp(-(h - 1), (page.1 - 1).max(0)),
         w,
         h,
     }
@@ -675,10 +749,45 @@ mod tests {
         // stampante a 150 dpi: metà pixel, ma stessa dimensione in millimetri
         let r = manual_rect(3000, 2000, 150.0 / 25.4, 25, (0.0, 0.0), 0.2, (1240, 1754));
         assert_eq!((r.w, r.h), (300, 200));
-        // spostamento oltre il bordo: la foto resta dentro il foglio
+        // ingrandimento oltre il foglio: la misura resta quella scelta, senza
+        // rimpicciolire per stare dentro (la parte fuori viene tagliata)
+        let r = manual_rect(3000, 2000, ppm, 50, (0.0, 0.0), 1.0, (1000, 1000));
+        assert_eq!((r.w, r.h), (3000, 2000));
+        // spostamento oltre il bordo: si può scegliere quale parte stampare,
+        // anche con coordinate negative, finché resta un pixel sul foglio
+        let r = manual_rect(3000, 2000, ppm, 50, (-100.0, -50.0), 1.0, (1000, 1000));
+        assert!(r.x < 0 && r.y < 0, "{r:?}");
         let r = manual_rect(3000, 2000, ppm, 50, (500.0, 500.0), 1.0, (1000, 1000));
-        assert_eq!((r.x, r.y), (0, 0));
-        assert!(r.w <= 1000 && r.h <= 1000);
+        assert_eq!((r.x, r.y), (999, 999));
+    }
+
+
+    #[test]
+    fn fill_sheet_covers_whole_page_and_cuts_excess() {
+        // immagine quadrata su A4 verticale (210x297 mm, in decimi): copre tutto
+        // il foglio in larghezza e altezza, tagliando sopra e sotto
+        let cell = RectI { x: 0, y: 0, w: 2100, h: 2970 };
+        let (turn, r) = place_photo_fill(cell, 1000, 1000);
+        assert!(!turn);
+        assert_eq!((r.w, r.h), (2970, 2970));
+        assert_eq!((r.x, r.y), (-435, 0));
+        assert!(r.x <= cell.x && r.y <= cell.y && r.x + r.w >= cell.x + cell.w && r.y + r.h >= cell.y + cell.h);
+        // foto orizzontale su foglio verticale: riempie comunque tutto il foglio
+        let (_, r) = place_photo_fill(cell, 3000, 2000);
+        assert!(r.w >= cell.w && r.h >= cell.h, "{r:?}");
+    }
+
+    #[test]
+    fn custom_size_can_exceed_the_sheet() {
+        // formato personalizzato 40x40 cm su A4 verticale: resta 40 cm, centrato,
+        // la parte fuori dal foglio viene tagliata (non rimpicciolito per starci)
+        let cell = RectI { x: 0, y: 0, w: 2100, h: 2970 };
+        let (_, r) = place_photo_custom(cell, 1000, 1000, Some((4000.0, 4000.0)));
+        assert_eq!((r.w, r.h), (4000, 4000));
+        assert_eq!((r.x, r.y), (-950, -515));
+        // formato più piccolo del foglio: comportamento di prima
+        let (_, r) = place_photo_custom(cell, 1000, 1000, Some((1000.0, 1500.0)));
+        assert_eq!((r.w, r.h), (1000, 1000));
     }
 
     #[test]
