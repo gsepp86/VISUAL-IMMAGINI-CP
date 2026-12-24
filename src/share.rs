@@ -83,17 +83,56 @@ mod windows_share {
     use std::path::Path;
 
     use windows::ApplicationModel::DataTransfer::{DataRequestedEventArgs, DataTransferManager};
-    use windows::Foundation::Collections::IIterable;
+    use windows::Foundation::Collections::{IIterable, IIterable_Impl, IIterator, IIterator_Impl};
     use windows::Foundation::TypedEventHandler;
     use windows::Storage::{IStorageItem, StorageFile};
     use windows::Win32::UI::Shell::IDataTransferManagerInterop;
     use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
-    use windows::core::{factory, Interface, HSTRING};
+    use windows::core::{factory, implement, ComObject, Interface, RuntimeType, IUnknownImpl, HSTRING};
 
     thread_local! {
         /// Gestore e registrazione correnti: il DataTransferManager è della finestra,
         /// registrare un gestore a ogni condivisione li accumulerebbe.
-        static CURRENT: RefCell<Option<(DataTransferManager, i64)>> = const { RefCell::new(None) };
+        static CURRENT: RefCell<Option<(DataTransferManager, windows::Foundation::EventRegistrationToken)>> = const { RefCell::new(None) };
+    }
+
+
+    #[implement(IIterable<T>)]
+    struct StockIterable<T> where T: RuntimeType + 'static, T::Default: Clone { values: Vec<T::Default> }
+    impl<T> IIterable_Impl<T> for StockIterable_Impl<T> where T: RuntimeType, T::Default: Clone {
+        fn First(&self) -> windows::core::Result<IIterator<T>> {
+            Ok(ComObject::new(StockIterator { owner: self.to_object(), current: 0.into() }).into_interface())
+        }
+    }
+    #[implement(IIterator<T>)]
+    struct StockIterator<T> where T: RuntimeType + 'static, T::Default: Clone {
+        owner: ComObject<StockIterable<T>>, current: std::sync::atomic::AtomicUsize,
+    }
+    impl<T> IIterator_Impl<T> for StockIterator_Impl<T> where T: RuntimeType, T::Default: Clone {
+        fn Current(&self) -> windows::core::Result<T> {
+            let owner: &StockIterable<T> = &self.owner;
+            let current = self.current.load(std::sync::atomic::Ordering::Relaxed);
+            if owner.values.len() > current { T::from_default(&owner.values[current]) }
+            else { Err(windows::core::Error::from(windows::core::imp::E_BOUNDS)) }
+        }
+        fn HasCurrent(&self) -> windows::core::Result<bool> {
+            Ok(self.owner.values.len() > self.current.load(std::sync::atomic::Ordering::Relaxed))
+        }
+        fn MoveNext(&self) -> windows::core::Result<bool> {
+            let current = self.current.load(std::sync::atomic::Ordering::Relaxed);
+            if current < self.owner.values.len() { self.current.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
+            Ok(self.owner.values.len() > current + 1)
+        }
+        fn GetMany(&self, values: &mut [T::Default]) -> windows::core::Result<u32> {
+            let current = self.current.load(std::sync::atomic::Ordering::Relaxed);
+            let actual = std::cmp::min(self.owner.values.len().saturating_sub(current), values.len());
+            values[..actual].clone_from_slice(&self.owner.values[current..current + actual]);
+            self.current.fetch_add(actual, std::sync::atomic::Ordering::Relaxed);
+            Ok(actual as u32)
+        }
+    }
+    fn iterable<T>(values: Vec<T::Default>) -> IIterable<T> where T: RuntimeType, T::Default: Clone {
+        ComObject::new(StockIterable { values }).into_interface()
     }
 
     pub fn share(path: &Path) -> Result<(), String> {
@@ -119,7 +158,7 @@ mod windows_share {
                 data.Properties()?.SetTitle(&HSTRING::from(title.as_str()))?;
                 let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(path.as_path()))?.get()?;
                 let item: IStorageItem = file.cast()?;
-                data.SetStorageItems(&IIterable::<IStorageItem>::from(vec![Some(item)]))?;
+                data.SetStorageItems(&iterable(vec![Some(item)]), true)?;
                 Ok(())
             });
             let token = manager.DataRequested(&handler)?;
