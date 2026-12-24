@@ -119,7 +119,7 @@ mod windows_share {
                 data.Properties()?.SetTitle(&HSTRING::from(title.as_str()))?;
                 let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(path.as_path()))?.get()?;
                 let item: IStorageItem = file.cast()?;
-                data.SetStorageItems(&IIterable::<IStorageItem>::try_from(vec![Some(item)])?)?;
+                data.SetStorageItems(&IIterable::<IStorageItem>::from(vec![Some(item)]))?;
                 Ok(())
             });
             let token = manager.DataRequested(&handler)?;
