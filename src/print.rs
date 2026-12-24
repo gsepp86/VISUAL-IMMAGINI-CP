@@ -858,13 +858,13 @@ mod tests {
 
     #[test]
     fn manual_zoom_beyond_sheet_prints_the_chosen_part() {
-        // foto 300x150 px a 10 px/mm (dimensione naturale 25,4x12,7 mm), zoom 20x:
+        // foto 300x150 px a 10 px/mm (dimensione naturale 25,4x12,7 mm), zoom 40x:
         // molto più grande del foglio; spostata in negativo si stampa la parte scelta
         let photo = red_photo("rossa_zoom_oltre.png", 300, 150);
         let (sheet, _) = compose_sheet(
             &[(photo, 0u8, None)], 2100, 2970, 1, Orientation::Portrait, 0, 0, None,
             (0.0, 0.0), ColorMode::Color, (0.0, 0.0), (0.0, 0.0, 0.0), false,
-            Some((-100.0, -50.0, 20.0)), 10.0, false, false,
+            Some((-100.0, -50.0, 40.0)), 10.0, false, false,
         );
         assert!(is_red(&sheet, 0, 0));
         assert!(is_red(&sheet, 2099, 2969));
