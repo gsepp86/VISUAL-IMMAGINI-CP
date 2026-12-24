@@ -145,6 +145,8 @@ struct PrintLook {
 
 struct PrintUi {
     open: bool,
+    /// all'apertura: togli il fuoco rimasto dalla volta precedente
+    kbd_reset: bool,
     scope: Scope,
     per_page: usize,
     orientation: print::Orientation,
@@ -230,6 +232,7 @@ impl PrintUi {
     fn new() -> Self {
         PrintUi {
             open: false,
+            kbd_reset: false,
             scope: Scope::Current,
             per_page: 1,
             copies: 1,
@@ -301,6 +304,48 @@ enum Act {
     Quit,
 }
 
+/// Invio come azione principale di un dialogo (Stampa, Mantieni, Chiudi...).
+/// Vale solo se nessun controllo ha il fuoco e nessun popup/menu è aperto:
+/// con un pulsante/campo a fuoco Invio è suo (egui lo attiva o conferma il
+/// valore) e non deve far partire anche l'azione principale (doppio invio).
+/// Tab/Maiusc+Tab sono già gestiti da egui tra i controlli a fuoco visibile.
+fn dialog_enter(ctx: &egui::Context) -> bool {
+    if ctx.memory(|m| m.any_popup_open() || m.focused().is_some()) {
+        return false;
+    }
+    consume_fresh_key(ctx, egui::Key::Enter)
+}
+
+/// Esc come annulla/chiudi di un dialogo. Se un popup è aperto (es. elenco
+/// stampanti) Esc chiude solo quello e il dialogo resta.
+fn dialog_escape(ctx: &egui::Context) -> bool {
+    if ctx.memory(|m| m.any_popup_open()) {
+        return false;
+    }
+    consume_fresh_key(ctx, egui::Key::Escape)
+}
+
+/// Consuma il tasto solo alla prima pressione: tenendolo premuto, le
+/// ripetizioni automatiche non devono ripetere l'azione.
+fn consume_fresh_key(ctx: &egui::Context, key: egui::Key) -> bool {
+    let fresh = ctx.input(|i| {
+        i.events.iter().any(|e| {
+            matches!(e, egui::Event::Key { key: k, pressed: true, repeat: false, .. } if *k == key)
+        })
+    });
+    ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key)) && fresh
+}
+
+/// All'apertura di un dialogo toglie il fuoco rimasto sulla finestra dietro:
+/// così Invio è l'azione principale e Tab parte dal primo controllo.
+fn surrender_focus(ctx: &egui::Context) {
+    ctx.memory_mut(|m| {
+        if let Some(id) = m.focused() {
+            m.surrender_focus(id);
+        }
+    });
+}
+
 struct App {
     tabs: Vec<Tab>,
     active: usize,
@@ -341,6 +386,10 @@ struct App {
     small_src: HashMap<PathBuf, egui::ColorImage>,
     /// dialogo "mantenere i ritagli?" alla chiusura
     close_prompt: bool,
+    /// all'apertura di un dialogo: togli il fuoco dalla finestra dietro
+    dlg_kbd_reset: bool,
+    /// all'ingresso nel ritaglio: idem, Invio/Esc sono della barra
+    crop_kbd_reset: bool,
     allow_close: bool,
     /// anteprime della stampa già regolate
     print_tex: HashMap<PathBuf, egui::TextureHandle>,
@@ -492,6 +541,8 @@ impl App {
             crop_edit: FULL_CROP,
             small_src: HashMap::new(),
             close_prompt: false,
+            dlg_kbd_reset: false,
+            crop_kbd_reset: false,
             allow_close: false,
             print_tex: HashMap::new(),
             zoom_text: String::new(),
@@ -638,6 +689,7 @@ impl App {
         self.print.scope = scope;
         self.print.message.clear();
         self.print.open = true;
+        self.print.kbd_reset = true;
     }
 
     fn apply_actions(&mut self, ctx: &egui::Context) {
@@ -678,7 +730,10 @@ impl App {
                     }
                 }
                 Act::ShowPrint(scope) => self.open_print(scope),
-                Act::About => self.show_about = true,
+                Act::About => {
+                    self.show_about = true;
+                    self.dlg_kbd_reset = true;
+                }
                 Act::DefaultApps => {
                     #[cfg(windows)]
                     {
@@ -691,7 +746,10 @@ impl App {
                 }
                 Act::ToggleCrop => self.toggle_crop(),
                 Act::SaveCropCopy => self.save_crop_copy(),
-                Act::ShowSettings => self.show_settings = true,
+                Act::ShowSettings => {
+                    self.show_settings = true;
+                    self.dlg_kbd_reset = true;
+                }
                 Act::OpenWith => self.open_with(),
                 Act::CopyImage => self.copy_image(),
                 Act::Share => self.share_image(),
@@ -924,30 +982,38 @@ impl App {
     }
 
     fn close_dialog(&mut self, ctx: &egui::Context) {
-        let mut choice: Option<u8> = None; // 0 mantieni, 1 scarta, 2 annulla
+        if self.dlg_kbd_reset {
+            surrender_focus(ctx);
+            self.dlg_kbd_reset = false;
+        }
+        // Invio = Mantieni (azione sicura: i ritagli restano); mai Scarta di
+        // default. Esc o clic fuori = Annulla, si resta nel programma.
+        let mut choice: Option<u8> = if dialog_enter(ctx) { Some(0) } else { None };
         let n = self.crops.len();
-        egui::Window::new(i18n::t("Ritagli"))
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
-            .show(ctx, |ui| {
-                ui.label(i18n::fill(
-                    i18n::t("Ci sono {} foto ritagliate, ma il ritaglio non modifica i file originali:\nle immagini NON sono state salvate definitivamente.\n\nVuoi mantenere i ritagli alla prossima apertura?"),
-                    &[n.to_string()],
-                ));
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.button(i18n::t("Mantieni")).clicked() {
-                        choice = Some(0);
-                    }
-                    if ui.button(i18n::t("Scarta")).clicked() {
-                        choice = Some(1);
-                    }
-                    if ui.button(i18n::t("Annulla")).clicked() {
-                        choice = Some(2);
-                    }
-                });
+        let modal = egui::Modal::new(egui::Id::new("close_crops_dialog")).show(ctx, |ui| {
+            ui.set_max_width(460.0);
+            ui.label(egui::RichText::new(i18n::t("Ritagli")).size(16.0).strong());
+            ui.add_space(6.0);
+            ui.label(i18n::fill(
+                i18n::t("Ci sono {} foto ritagliate, ma il ritaglio non modifica i file originali:\nle immagini NON sono state salvate definitivamente.\n\nVuoi mantenere i ritagli alla prossima apertura?"),
+                &[n.to_string()],
+            ));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button(i18n::t("Mantieni")).clicked() {
+                    choice = Some(0);
+                }
+                if ui.button(i18n::t("Scarta")).clicked() {
+                    choice = Some(1);
+                }
+                if ui.button(i18n::t("Annulla")).clicked() {
+                    choice = Some(2);
+                }
             });
+        });
+        if choice.is_none() && modal.should_close() {
+            choice = Some(2);
+        }
         match choice {
             Some(0) => {
                 save_crops(&self.crops, &self.rotations);
@@ -1022,6 +1088,7 @@ impl App {
             }
             self.crop_edit = self.crops.get(&path).copied().unwrap_or(FULL_CROP);
             self.crop_mode = true;
+            self.crop_kbd_reset = true;
         }
     }
 
@@ -1062,6 +1129,10 @@ impl App {
     /// Riquadro di ritaglio sopra l'immagine. In modifica si trascina (angoli, lati o interno);
     /// fuori dalla modifica mostra solo il risultato in ombra.
     fn crop_overlay(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, painter: &egui::Painter, disp: Rect, path: &Path) {
+        if self.crop_kbd_reset {
+            surrender_focus(ctx);
+            self.crop_kbd_reset = false;
+        }
         let editing = self.crop_mode;
         let mut c = if editing { self.crop_edit } else { self.crops.get(path).copied().unwrap_or(FULL_CROP) };
         let pt = |x: f32, y: f32| pos2(disp.left() + x * disp.width(), disp.top() + y * disp.height());
@@ -1164,6 +1235,28 @@ impl App {
             }
         }
 
+        // Con un dialogo aperto (o un menu/popup) i tasti sono suoi: niente
+        // navigazione foto, rotazione o scorciatoie sulla finestra dietro.
+        if self.close_prompt
+            || self.show_about
+            || self.show_settings
+            || self.print.open
+            || ctx.memory(|m| m.any_popup_open())
+        {
+            return;
+        }
+        if self.crop_mode {
+            // Invio applica ed Esc annulla sempre, come scritto nella barra:
+            // consumati qui, così un pulsante con il fuoco non li riceve anche
+            // lui; gli altri tasti (frecce, spazio) non cambiano foto.
+            if consume_fresh_key(ctx, egui::Key::Enter) {
+                self.apply_crop();
+            } else if consume_fresh_key(ctx, egui::Key::Escape) {
+                self.crop_mode = false;
+            }
+            return;
+        }
+
         let (open, close_tab, print_all, print, fullscreen_key, copy_key) = ctx.input_mut(|i| {
             (
                 i.consume_key(egui::Modifiers::CTRL, egui::Key::O),
@@ -1195,23 +1288,14 @@ impl App {
         if self.tabs.is_empty() {
             return;
         }
-        // ritaglio: C attiva, Invio applica, Esc annulla
-        let (c_key, enter_key, esc_key) =
-            ctx.input(|i| (i.key_pressed(egui::Key::C), i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
-        let mut esc_used = false;
-        if self.crop_mode {
-            if enter_key {
-                self.apply_crop();
-            }
-            if esc_key {
-                self.crop_mode = false;
-                esc_used = true;
-            }
-        } else if c_key {
+        // ritaglio: C attiva (Invio/Esc sono gestiti sopra, in crop_mode)
+        if ctx.input(|i| i.key_pressed(egui::Key::C)) {
             self.acts.push(Act::ToggleCrop);
         }
         let k = |key: egui::Key| ctx.input(|i| i.key_pressed(key));
-        if k(egui::Key::ArrowRight) || k(egui::Key::ArrowDown) || k(egui::Key::PageDown) || k(egui::Key::Space) {
+        // spazio = foto successiva solo senza pulsante a fuoco: con il fuoco
+        // lo spazio attiva quel pulsante (egui), non deve anche avanzare
+        if k(egui::Key::ArrowRight) || k(egui::Key::ArrowDown) || k(egui::Key::PageDown) || (k(egui::Key::Space) && ctx.memory(|m| m.focused().is_none())) {
             self.acts.push(Act::Next);
         }
         if k(egui::Key::ArrowLeft) || k(egui::Key::ArrowUp) || k(egui::Key::PageUp) || k(egui::Key::Backspace) {
@@ -1233,7 +1317,7 @@ impl App {
             let shift = ctx.input(|i| i.modifiers.shift);
             self.acts.push(if shift { Act::RotateLeft } else { Act::RotateRight });
         }
-        if !esc_used && k(egui::Key::Escape) && ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)) {
+        if k(egui::Key::Escape) && ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)) {
             self.acts.push(Act::Fullscreen);
         }
     }
@@ -1819,7 +1903,12 @@ impl App {
         if !self.show_settings {
             return;
         }
-        let mut open = true;
+        if self.dlg_kbd_reset {
+            surrender_focus(ctx);
+            self.dlg_kbd_reset = false;
+        }
+        // le scelte valgono subito: Invio chiude confermando, Esc/clic fuori chiude
+        let mut close = dialog_enter(ctx);
         let before_language = self.english;
         let before = self.light_theme;
         let before_printer = self.startup_printer.clone();
@@ -1828,13 +1917,10 @@ impl App {
             self.print.printers = print::list_printers().0;
         }
         let printers = self.print.printers.clone();
-        egui::Window::new(i18n::t("Impostazioni"))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
-            .show(ctx, |ui| {
+        let modal = egui::Modal::new(egui::Id::new("settings_dialog")).show(ctx, |ui| {
                 ui.set_min_width(380.0);
+                ui.label(egui::RichText::new(i18n::t("Impostazioni")).size(16.0).strong());
+                ui.add_space(6.0);
                 ui.label(egui::RichText::new(i18n::t("Lingua")).strong());
                 ui.horizontal(|ui| {
                     ui.radio_value(&mut self.english, false, "Italiano");
@@ -1873,6 +1959,10 @@ impl App {
                         .color(col::text_dim())
                         .size(12.0),
                 );
+                ui.add_space(10.0);
+                if ui.button(i18n::t("Chiudi")).clicked() {
+                    close = true;
+                }
             });
         if self.english != before_language {
             i18n::set_english(self.english);
@@ -1886,14 +1976,18 @@ impl App {
         if self.startup_printer != before_printer {
             save_startup_printer(&self.startup_printer);
         }
-        self.show_settings = open;
+        self.show_settings = !(close || modal.should_close());
     }
 
     fn about_window(&mut self, ctx: &egui::Context) {
         if !self.show_about {
             return;
         }
-        let mut open = true;
+        if self.dlg_kbd_reset {
+            surrender_focus(ctx);
+            self.dlg_kbd_reset = false;
+        }
+        let mut close = dialog_enter(ctx);
         let icon = self.icon_tex.as_ref().map(|t| t.id());
         let checking = self.update_rx.is_some();
         let status = match &self.update_result {
@@ -1912,12 +2006,7 @@ impl App {
             None => None,
         };
         let mut start_check = false;
-        egui::Window::new(i18n::t("Info"))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
+        let modal = egui::Modal::new(egui::Id::new("about_dialog")).show(ctx, |ui| {
                 ui.set_min_width(360.0);
                 ui.vertical_centered(|ui| {
                     ui.add_space(6.0);
@@ -1943,6 +2032,9 @@ impl App {
                         if ui.add_enabled(!checking, egui::Button::new(i18n::t("Cerca aggiornamenti"))).clicked() {
                             start_check = true;
                         }
+                        if ui.button(i18n::t("Chiudi")).clicked() {
+                            close = true;
+                        }
                         if checking {
                             ui.spinner();
                             ui.label(i18n::t("Controllo in corso…"));
@@ -1967,7 +2059,7 @@ impl App {
             self.update_rx = Some(rx);
             self.update_result = None;
         }
-        self.show_about = open;
+        self.show_about = !(close || modal.should_close());
     }
 
     fn poll_print(&mut self) {
@@ -2205,7 +2297,7 @@ impl App {
                 let is_embedded = class == egui::ViewportClass::Embedded || embedded;
                 if is_embedded {
                     let mut o = open;
-                    egui::Window::new(i18n::t("Stampa"))
+                    let shown = egui::Window::new(i18n::t("Stampa"))
                         .open(&mut o)
                         .collapsible(false)
                         .resizable(true)
@@ -2219,6 +2311,10 @@ impl App {
                             if c { self.print_pending_cancel = true; }
                             if cl { open = false; }
                         });
+                    // Tab resta dentro la finestra di stampa, non dietro
+                    if let Some(resp) = shown {
+                        ctx.memory_mut(|m| m.set_modal_layer(resp.response.layer_id));
+                    }
                     open = o;
                 } else {
                     egui::CentralPanel::default().show(ctx, |ui| {
@@ -2279,6 +2375,14 @@ fn print_contents_ui(
     let mut save_pdf = false;
     let mut cancel = false;
     let mut close = false;
+    if p.kbd_reset {
+        surrender_focus(ui.ctx());
+        p.kbd_reset = false;
+    }
+    // Invio = Stampa, Esc = Chiudi (o Annulla, se sta stampando); con un
+    // campo/pulsante a fuoco Invio è suo, vedi dialog_enter
+    let enter = dialog_enter(ui.ctx());
+    let esc = dialog_escape(ui.ctx());
 
     ui.set_min_width(PRINT_MIN_W - 40.0);
     // testi un po' più grandi: riempiono il poco spazio bianco che resta a destra
@@ -2535,7 +2639,7 @@ fn print_contents_ui(
                 } else {
                     i18n::t("Annulla stampa")
                 };
-                if ui.button(cancel_label).clicked() {
+                if ui.button(cancel_label).clicked() || esc {
                     cancel = true;
                 }
             } else {
@@ -2554,13 +2658,13 @@ fn print_contents_ui(
                     } else {
                         egui::Button::new(i18n::t("Stampa")).min_size(vec2(120.0, 26.0))
                     };
-                    if ui.add_enabled(can, print_btn).clicked() {
+                    if ui.add_enabled(can, print_btn).clicked() || (enter && can) {
                         start = true;
                     }
                     if ui.add_enabled(count > 0, egui::Button::new(i18n::t("Salva in PDF…")).min_size(vec2(130.0, 26.0))).clicked() {
                         save_pdf = true;
                     }
-                    if ui.add(egui::Button::new(i18n::t("Chiudi")).min_size(vec2(76.0, 26.0))).clicked() {
+                    if ui.add(egui::Button::new(i18n::t("Chiudi")).min_size(vec2(76.0, 26.0))).clicked() || esc {
                         close = true;
                     }
                 });
@@ -2709,6 +2813,7 @@ impl eframe::App for App {
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && !self.crops.is_empty() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.close_prompt = true;
+            self.dlg_kbd_reset = true;
         }
         if self.close_prompt {
             self.close_dialog(ctx);
@@ -3536,6 +3641,10 @@ fn caption_button(ui: &mut egui::Ui, ico: Ico) -> egui::Response {
         };
         ui.painter().rect_filled(rect, 0.0, bg);
         draw_icon(ui.painter(), ico, rect.center(), fg);
+        if resp.has_focus() {
+            ui.painter().rect_stroke(rect.shrink(1.0), 4.0, Stroke::new(1.5_f32, col::accent()), egui::StrokeKind::Inside);
+        }
+        draw_icon(ui.painter(), ico, rect.center(), fg);
     }
     resp
 }
@@ -3547,6 +3656,9 @@ fn tool_button(ui: &mut egui::Ui, ico: Ico, tip: &str, enabled: bool) -> egui::R
     if ui.is_rect_visible(rect) {
         if resp.hovered() && enabled {
             ui.painter().rect_filled(rect.shrink(1.0), 6.0, Color32::from_white_alpha(24));
+        }
+        if resp.has_focus() {
+            ui.painter().rect_stroke(rect.shrink(1.0), 6.0, Stroke::new(1.5_f32, col::accent()), egui::StrokeKind::Inside);
         }
         let color = if enabled { col::text() } else { Color32::from_gray(90) };
         draw_icon(ui.painter(), ico, rect.center(), color);
@@ -3601,6 +3713,40 @@ mod layout_probe {
 
     /// Stampa, Salva in PDF, Chiudi, Posizionamento manuale e misure devono restare
     /// dentro la finestra alla dimensione iniziale e a quella minima.
+    /// Invio/Esc di dialogo: liberi valgono, con fuoco o popup no (niente
+    /// doppio invio), e la ripetizione automatica non ripete l'azione.
+    #[test]
+    fn dialog_keys_guards() {
+        fn frame(ctx: &egui::Context, key: egui::Key, repeat: bool) -> (bool, bool) {
+            let mut input = egui::RawInput::default();
+            input.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0)));
+            input.events.push(egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat,
+                modifiers: egui::Modifiers::NONE,
+            });
+            let mut out = (false, false);
+            let _ = ctx.run(input, |ctx| {
+                out = (dialog_enter(ctx), dialog_escape(ctx));
+            });
+            out
+        }
+        let ctx = egui::Context::default();
+        assert_eq!(frame(&ctx, egui::Key::Enter, false), (true, false));
+        assert_eq!(frame(&ctx, egui::Key::Escape, false), (false, true));
+        assert_eq!(frame(&ctx, egui::Key::Enter, true), (false, false), "repeat");
+        // un controllo con il fuoco: Invio è suo, non del dialogo
+        ctx.memory_mut(|m| m.request_focus(egui::Id::new("prova")));
+        assert_eq!(frame(&ctx, egui::Key::Enter, false), (false, false), "fuoco");
+        surrender_focus(&ctx);
+        // popup aperto: Esc chiude solo il popup
+        ctx.memory_mut(|m| m.open_popup(egui::Id::new("popup")));
+        assert_eq!(frame(&ctx, egui::Key::Escape, false), (false, false), "popup");
+        assert_eq!(frame(&ctx, egui::Key::Enter, false), (false, false), "popup invio");
+    }
+
     #[test]
     fn print_window_fits() {
         for manual in [false, true] {
