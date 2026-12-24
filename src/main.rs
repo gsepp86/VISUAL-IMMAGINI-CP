@@ -2859,9 +2859,9 @@ fn shrink(ci: &egui::ColorImage, max: usize) -> egui::ColorImage {
 /// deve starci dentro senza scorrimento.
 const PRINT_W: f32 = 918.0;
 /// (comprende i comandi di regolazione dei colori, dei canali RGB e dell'inversione)
-const PRINT_H: f32 = 660.0;
+const PRINT_H: f32 = 688.0;
 const PRINT_MIN_W: f32 = 912.0;
-const PRINT_MIN_H: f32 = 658.0;
+const PRINT_MIN_H: f32 = 686.0;
 /// larghezza minima complessiva delle due colonne delle impostazioni
 const PRINT_COLS_MIN_W: f32 = 520.0;
 /// spazio riservato fra le due colonne, l'anteprima e i bordi della finestra

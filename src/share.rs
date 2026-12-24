@@ -84,6 +84,7 @@ mod windows_share {
 
     use windows::ApplicationModel::DataTransfer::{DataRequestedEventArgs, DataTransferManager};
     use windows::Foundation::Collections::IIterable;
+    use windows::Foundation::EventRegistrationToken;
     use windows::Foundation::TypedEventHandler;
     use windows::Storage::{IStorageItem, StorageFile};
     use windows::Win32::UI::Shell::IDataTransferManagerInterop;
@@ -93,7 +94,7 @@ mod windows_share {
     thread_local! {
         /// Gestore e registrazione correnti: il DataTransferManager è della finestra,
         /// registrare un gestore a ogni condivisione li accumulerebbe.
-        static CURRENT: RefCell<Option<(DataTransferManager, i64)>> = const { RefCell::new(None) };
+        static CURRENT: RefCell<Option<(DataTransferManager, EventRegistrationToken)>> = const { RefCell::new(None) };
     }
 
     pub fn share(path: &Path) -> Result<(), String> {
@@ -119,7 +120,7 @@ mod windows_share {
                 data.Properties()?.SetTitle(&HSTRING::from(title.as_str()))?;
                 let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(&path))?.get()?;
                 let item: IStorageItem = file.cast()?;
-                data.SetStorageItems(&IIterable::from(vec![item]))?;
+                data.SetStorageItems(&IIterable::<IStorageItem>::try_from(vec![Some(item)])?)?;
                 Ok(())
             });
             let token = manager.DataRequested(&handler)?;
