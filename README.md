@@ -15,7 +15,7 @@ Interfaccia ingrandita per essere comoda anche sui monitor ad alta risoluzione.
 
 In questa nuova build è stato aggiunto il supporto in inglese (attualmente supporta italiano e inglese)
 
-## Novità della 3.8.1
+## Novità della 3.8.2
 
 - **Tastiera nelle finestre**: **Invio** conferma l'azione principale (per esempio Stampa), **Esc** annulla o chiude, **Tab** e **Maiusc+Tab** si spostano tra campi e pulsanti. Invio non scarta mai i ritagli da solo; Impostazioni, Info e Ritagli sono ora finestre modali con pulsante Chiudi.
 
@@ -81,3 +81,8 @@ Per rigenerare l'icona: `python tools/make_icon.py`.
 ## Licenza
 
 MIT
+
+
+## Novità 3.8.2
+
+- Finestra di stampa più compatta: colori/margini, dimensione foto, regolazione foto e posizionamento manuale stanno in «Avanzate» a tendina, chiusa di default; niente spazio vuoto sotto.

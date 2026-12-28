@@ -213,6 +213,7 @@ pub fn t(it: &'static str) -> &'static str {
             "Each photo at {}×{} cm, scaled proportionally if the sheet is smaller"
         }
         "Anteprima" => "Preview",
+        "Avanzate" => "Advanced",
         "Anteprima reale: prima pagina, come verrà stampata" => "Real preview: first page as it will be printed",
         "Trascina l'anteprima con il mouse per centrarla" => "Drag the preview with the mouse to center it",
         "Foglio fisso: trascina l'immagine per spostarla, rotella per zoomare" => "Fixed sheet: drag the image to move it, wheel to zoom",
