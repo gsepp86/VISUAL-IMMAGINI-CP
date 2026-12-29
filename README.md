@@ -1,5 +1,7 @@
 # Visualizzatore Immagini CP
 
+🇬🇧 [English version](README.en.md)
+
 ## Anteprima
 
 ![Interfaccia del Visualizzatore Immagini CP](docs/screenshots/interfaccia.png)
