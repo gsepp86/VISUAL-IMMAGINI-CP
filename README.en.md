@@ -8,6 +8,10 @@ Simple, fast image viewer for Windows with an optimized print interface.
 
 ![Screenshot](docs/screenshots/interfaccia.png)
 
+## What's new in 3.8.3
+
+- **Starts on clean PCs**: the Visual C++ runtime is now built into the executable, so the program also starts on Windows computers without VCRUNTIME140.dll installed. No features changed.
+
 ## Features
 
 - Fast viewing with an advanced print window (fill page, custom scale, drag to choose the part)

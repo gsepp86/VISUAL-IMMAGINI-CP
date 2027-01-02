@@ -19,6 +19,10 @@ Interfaccia ingrandita per essere comoda anche sui monitor ad alta risoluzione.
 
 In questa nuova build è stato aggiunto il supporto in inglese (attualmente supporta italiano e inglese)
 
+## Novità della 3.8.3
+
+- **Avvio su PC puliti**: il runtime Visual C++ è ora incorporato nell'eseguibile, quindi il programma si avvia anche su computer Windows senza VCRUNTIME140.dll installata. Nessuna funzione cambiata.
+
 ## Novità della 3.8.2
 
 - **Tastiera nelle finestre**: **Invio** conferma l'azione principale (per esempio Stampa), **Esc** annulla o chiude, **Tab** e **Maiusc+Tab** si spostano tra campi e pulsanti. Invio non scarta mai i ritagli da solo; Impostazioni, Info e Ritagli sono ora finestre modali con pulsante Chiudi.
